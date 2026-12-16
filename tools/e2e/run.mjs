@@ -1,0 +1,291 @@
+// End-to-end test: a host and a friend play a whole game in two headless
+// browsers, against a real host program.
+//
+// Needs Linux with PulseAudio (tools/e2e/setup-audio.sh), ffmpeg, espeak-ng,
+// Playwright with Chromium, a built host program and a test clip from
+// tools/make_test_clip.py. The friend joins from 10.99.0.1, an address on
+// this machine that is not loopback, so the host program treats it as a
+// friend: add it once with `ip addr add 10.99.0.1/32 dev lo`.
+//
+//   node tools/e2e/run.mjs TEST_CLIP_FOLDER OUTPUT_FOLDER [MODEL_FILE]
+//
+// MODEL_FILE, if given, is copied in so the voice model is not downloaded.
+// Writes screenshots, screen recordings and the exported dub to OUTPUT_FOLDER.
+
+import { createRequire } from 'node:module'
+import { spawn, execFileSync } from 'node:child_process'
+import fs from 'node:fs'
+import path from 'node:path'
+import os from 'node:os'
+
+const require = createRequire(import.meta.url)
+const { chromium } = require('playwright')
+
+const [clipDir, outDir, modelFile] = process.argv.slice(2)
+if (!clipDir || !outDir) {
+  console.error('usage: run.mjs TEST_CLIP_FOLDER OUTPUT_FOLDER [MODEL_FILE]')
+  process.exit(2)
+}
+const repo = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../..')
+const PORT = 7990
+const FRIEND_ADDRESS = '10.99.0.1'
+fs.mkdirSync(outDir, { recursive: true })
+const truth = JSON.parse(fs.readFileSync(path.join(clipDir, 'test-clip-lines.json'), 'utf8'))
+
+const failures = []
+function check(ok, what) {
+  console.log(`${ok ? 'PASS' : 'FAIL'} ${what}`)
+  if (!ok) failures.push(what)
+}
+
+// The host program, with its own data folder.
+const data = fs.mkdtempSync(path.join(os.tmpdir(), 'opendub-e2e-'))
+if (modelFile) {
+  fs.mkdirSync(path.join(data, 'models'), { recursive: true })
+  fs.copyFileSync(modelFile, path.join(data, 'models', 'Kim_Vocal_2.onnx'))
+}
+const host = spawn(path.join(repo, 'target/release/opendub'), ['--data', data, '--port', String(PORT)], { stdio: ['ignore', 'inherit', 'inherit'] })
+await new Promise((r) => setTimeout(r, 1000))
+
+// The "players" in the second round: each line spoken by a different voice.
+const performerDir = path.join(data, 'performers')
+fs.mkdirSync(performerDir)
+const performerVoices = { alice: 'en-us+m7', bob: 'en-gb+f4' }
+for (const [i, line] of truth.lines.entries()) {
+  const raw = path.join(performerDir, `${i}.raw.wav`)
+  execFileSync('espeak-ng', ['-v', performerVoices[line.character], '-s', '165', '-p', '70', '-w', raw, line.text])
+  // Trim espeak's leading silence so the voice starts on cue.
+  execFileSync('ffmpeg', ['-v', 'error', '-y', '-i', raw, '-af', 'silenceremove=start_periods=1:start_threshold=-45dB', '-ar', '44100', path.join(performerDir, `${i}.wav`)])
+}
+
+async function browser(name, sink) {
+  const b = await chromium.launch({
+    channel: 'chromium',
+    ignoreDefaultArgs: ['--mute-audio'],
+    args: ['--use-fake-ui-for-media-stream', '--autoplay-policy=no-user-gesture-required'],
+    env: { ...process.env, PULSE_SINK: `loop${sink}`, PULSE_SOURCE: `mic${sink}` },
+    proxy: process.env.HTTPS_PROXY ? { server: process.env.HTTPS_PROXY, bypass: `${FRIEND_ADDRESS},localhost,127.0.0.1` } : undefined,
+  })
+  const context = await b.newContext({
+    ignoreHTTPSErrors: true,
+    viewport: { width: 1280, height: 800 },
+    deviceScaleFactor: 1,
+    recordVideo: { dir: path.join(outDir, `video-${name}`), size: { width: 1280, height: 800 } },
+  })
+  context.setDefaultTimeout(20000)
+  const page = await context.newPage()
+  page.on('pageerror', (e) => console.log(`[${name} page error]`, e.message))
+  page.on('console', (m) => m.type() === 'error' && console.log(`[${name} console]`, m.text()))
+  // Performer voices, served to the page from disk.
+  await page.route('**/__performer/*', (route) => {
+    const file = path.join(performerDir, path.basename(new URL(route.request().url()).pathname))
+    route.fulfill({ path: file, contentType: 'audio/wav' })
+  })
+  return { b, context, page }
+}
+
+async function shot(page, name) {
+  await page.screenshot({ path: path.join(outDir, `${name}.png`) })
+}
+
+async function join(page, url, name) {
+  await page.goto(url)
+  await page.getByPlaceholder('Your name').fill(name)
+  await page.getByRole('button', { name: 'Join' }).click()
+  await page.getByRole('heading', { name: 'Players' }).waitFor()
+}
+
+async function calibrate(page) {
+  await page.getByRole('button', { name: 'Calibrate' }).first().click()
+  await page.getByRole('button', { name: 'Start' }).click()
+  await page.getByText(/Your delay is|beeps were answered|uneven|did not start/).waitFor({ timeout: 30000 })
+  const text = await page.locator('.modal').innerText()
+  const ms = Number(text.match(/Your delay is (\d+) ms/)?.[1] ?? NaN)
+  await page.getByRole('button', { name: /Done|Close/ }).click()
+  return ms
+}
+
+const A = await browser('host', 'A')
+const B = await browser('friend', 'B')
+const hostPage = A.page
+const friendPage = B.page
+let clipId = ''
+
+try {
+  // Joining and calibrating.
+  await join(hostPage, `https://localhost:${PORT}`, 'Hosty')
+  await join(friendPage, `https://${FRIEND_ADDRESS}:${PORT}`, 'Robin')
+  const [hostDelay, friendDelay] = await Promise.all([calibrate(hostPage), calibrate(friendPage)])
+  console.log(`calibrated: host ${hostDelay} ms, friend ${friendDelay} ms`)
+  check(hostDelay > 0 && hostDelay < 400 && friendDelay > 0 && friendDelay < 400, 'both players calibrate')
+  check(await friendPage.getByText('Waiting for the host to choose a clip').isVisible(), 'the friend is not the host')
+
+  // Importing.
+  await hostPage.locator('input[type=file][accept^="video"]').setInputFiles(path.join(clipDir, 'test-clip.mp4'))
+  await hostPage.getByRole('button', { name: 'Choose' }).waitFor({ timeout: 60000 })
+  await shot(hostPage, '1-lobby-after-import')
+  check(true, 'the host imports a video')
+
+  // Editing: separate voices, find the lines, name the characters.
+  await hostPage.getByRole('button', { name: 'Edit' }).first().click()
+  await hostPage.getByRole('button', { name: 'Separate voices' }).click()
+  await hostPage.getByText('voices separated').waitFor({ timeout: 240000 })
+  await hostPage.getByRole('button', { name: 'Find lines automatically' }).click()
+  await hostPage.locator('.line').first().waitFor()
+  const found = await hostPage.locator('.line').count()
+  check(found >= 4 && found <= 6, `finding lines finds the speech (${found} lines; the clip has 4, one with a pause)`)
+  // A second character, then names.
+  await hostPage.getByRole('button', { name: 'Add a character' }).click()
+  const names = hostPage.locator('.panel input.grow')
+  await names.nth(0).fill('Alice')
+  await names.nth(1).fill('Bob')
+  // Give each line its character and text, from what the clip really says.
+  const lines = hostPage.locator('.line')
+  for (let i = 0; i < (await lines.count()); i++) {
+    const line = lines.nth(i)
+    const start = Number(await line.locator('input[type=number]').first().inputValue())
+    const real = truth.lines.reduce((best, l) => (Math.abs(l.start - start) < Math.abs(best.start - start) || (start >= l.start && start <= l.end) ? l : best))
+    await line.locator('select').selectOption({ label: real.character === 'alice' ? 'Alice' : 'Bob' })
+    await line.locator('textarea').fill(real.text)
+  }
+  // Pictures of the characters from the video.
+  const video = hostPage.locator('.editor video')
+  for (const [name, at] of [['Alice', 3], ['Bob', 6.5]]) {
+    await video.evaluate((v, t) => new Promise((r) => { v.onseeked = r; v.currentTime = t }), at)
+    await hostPage.locator('.row.small select').selectOption({ label: name })
+    await hostPage.getByRole('button', { name: 'Take picture' }).click()
+    await hostPage.waitForTimeout(500)
+  }
+  await hostPage.getByRole('button', { name: 'Mark a cut here' }).click()
+  await shot(hostPage, '2-editor')
+  await hostPage.getByRole('button', { name: 'Save', exact: true }).click()
+  await hostPage.getByRole('button', { name: 'Saved' }).waitFor()
+  await hostPage.getByRole('button', { name: '← Back' }).click()
+  check(true, 'the host edits the clip')
+
+  // Casting.
+  await hostPage.getByRole('button', { name: 'Choose' }).click()
+  await friendPage.getByRole('heading', { name: 'Characters' }).waitFor()
+  await hostPage.locator('.character select').first().selectOption({ label: 'Hosty' })
+  await friendPage.locator('.character', { hasText: 'Alice' }).getByText('Hosty').waitFor()
+  await friendPage.locator('.character', { hasText: 'Bob' }).getByRole('button', { name: 'Play', exact: true }).click()
+  await friendPage.locator('.character', { hasText: 'Bob' }).getByText('Robin').waitFor()
+  await shot(friendPage, '3-lobby-friend')
+  await hostPage.getByRole('button', { name: 'Start recording' }).click()
+  await friendPage.getByRole('heading', { name: 'Your lines' }).waitFor()
+  check(true, 'players are cast and recording starts')
+
+  // Round 1: each player's microphone hears the original line (the guide is
+  // on), so the takes must line up with the original exactly.
+  async function recordAll(page, { guide, perform }) {
+    const box = page.getByLabel('Hear the original line while recording')
+    if ((await box.isChecked()) !== guide) await box.click()
+    const takes = page.locator('.take')
+    const count = await takes.count()
+    for (let i = 0; i < count; i++) {
+      const take = takes.nth(i)
+      const text = (await take.locator('.text').innerText()).trim()
+      const index = truth.lines.findIndex((l) => l.text === text)
+      await take.getByRole('button', { name: /Record|Retake/ }).click()
+      if (perform) {
+        // Speak (play the performer's voice) when the line's cue comes up.
+        await page.locator('.count', { hasText: 'Now' }).waitFor({ timeout: 15000 })
+        await page.evaluate(async (url) => {
+          const ctx = (window.__performerContext ??= new AudioContext())
+          const data = await (await fetch(url)).arrayBuffer()
+          const source = ctx.createBufferSource()
+          source.buffer = await ctx.decodeAudioData(data)
+          source.connect(ctx.destination)
+          source.start()
+        }, `/__performer/${index}.wav`)
+      }
+      await page.locator('.rec').waitFor({ state: 'detached', timeout: 30000 })
+      await take.locator('.badge', { hasText: /match/ }).waitFor({ timeout: 15000 }).catch(() => {})
+    }
+    return count
+  }
+  const [hostLines, friendLines] = await Promise.all([
+    recordAll(hostPage, { guide: true, perform: false }),
+    recordAll(friendPage, { guide: true, perform: false }),
+  ])
+  await shot(friendPage, '4-recording-friend')
+  check(hostLines > 0 && friendLines > 0, `both players have lines (host ${hostLines}, friend ${friendLines})`)
+
+  // How far off is each take? The lag that best lines up the envelopes.
+  const manifestLines = await hostPage.evaluate(async () => {
+    const id = document.querySelector('video').src.split('/clips/')[1].split('/')[0]
+    const m = await (await fetch(`/clips/${id}/manifest.json`, { cache: 'no-store' })).json()
+    return { id, lines: m.lines }
+  })
+  clipId = manifestLines.id
+  let worst = 0
+  for (const line of manifestLines.lines) {
+    const c = await hostPage.evaluate(async (id) => (await fetch(`/api/compare/${id}`)).json(), line.id)
+    let best = { r: -2, lag: 0 }
+    for (let lag = -30; lag <= 30; lag++) {
+      let sxy = 0, sx = 0, sy = 0, sxx = 0, syy = 0, n = 0
+      for (let i = 0; i < c.reference.length; i++) {
+        const j = i + lag
+        if (j < 0 || j >= c.take.length) continue
+        const x = c.reference[i], y = c.take[j]
+        sxy += x * y; sx += x; sy += y; sxx += x * x; syy += y * y; n++
+      }
+      const r = (n * sxy - sx * sy) / Math.sqrt((n * sxx - sx * sx) * (n * syy - sy * sy))
+      if (r > best.r) best = { r, lag }
+    }
+    console.log(`  line at ${line.start.toFixed(2)}s: off by ${best.lag * 10} ms, score ${c.score}`)
+    worst = Math.max(worst, Math.abs(best.lag * 10))
+  }
+  check(worst <= 30, `takes line up with the clip (worst ${worst} ms off)`)
+
+  // Round 2: retake every line in another voice, as real players would.
+  await Promise.all([recordAll(hostPage, { guide: false, perform: true }), recordAll(friendPage, { guide: false, perform: true })])
+  await shot(hostPage, '5-recording-host')
+  check(true, 'players retake their lines')
+
+  // Watching.
+  await hostPage.getByRole('button', { name: 'Finish and watch' }).click()
+  await hostPage.getByRole('button', { name: 'Play', exact: true }).waitFor({ timeout: 60000 })
+  await friendPage.getByText('the host controls playback').waitFor()
+  await hostPage.getByText('Loading the dub…').waitFor({ state: 'detached' })
+  await friendPage.getByText('Loading the dub…').waitFor({ state: 'detached' })
+  await hostPage.getByRole('button', { name: 'Play', exact: true }).click()
+  await hostPage.waitForTimeout(6000)
+  const times = await Promise.all([hostPage, friendPage].map((p) => p.locator('.watch video').evaluate((v) => v.currentTime)))
+  console.log(`  six seconds in: host at ${times[0].toFixed(3)}s, friend at ${times[1].toFixed(3)}s`)
+  check(Math.abs(times[0] - times[1]) < 0.15 && times[0] > 4, 'host and friend watch in step')
+  await shot(friendPage, '6-watching-friend')
+  await hostPage.waitForTimeout(13000)
+
+  // Export.
+  const response = await hostPage.request.get(`https://localhost:${PORT}/api/export`)
+  fs.writeFileSync(path.join(outDir, 'dub.mp4'), await response.body())
+  const duration = Number(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', path.join(outDir, 'dub.mp4')]))
+  check(response.ok() && Math.abs(duration - 20) < 0.5, `the dub exports as a video (${duration.toFixed(1)} s)`)
+
+  // A package opens again as a new clip, voices and all.
+  await hostPage.getByRole('button', { name: 'Back to the lobby' }).click()
+  const pkg = await hostPage.request.get(`https://localhost:${PORT}/api/clips/${clipId}/package`)
+  const pkgFile = path.join(data, 'clip.odub')
+  fs.writeFileSync(pkgFile, await pkg.body())
+  await hostPage.locator('input[type=file][accept^=".odub"]').setInputFiles(pkgFile)
+  await hostPage.waitForFunction(() => document.querySelectorAll('.clip').length === 2 && !document.querySelector('.clip .progress'), null, { timeout: 60000 })
+  const second = hostPage.locator('.clip').nth(1)
+  check((await hostPage.locator('.clip', { hasText: 'voices separated' }).count()) === 2, 'an .odub package opens with its separated voices')
+  void second
+  await shot(hostPage, '7-lobby-two-clips')
+} catch (error) {
+  failures.push(String(error))
+  console.log('FAIL', error)
+  await shot(hostPage, 'failure-host').catch(() => {})
+  await shot(friendPage, 'failure-friend').catch(() => {})
+} finally {
+  await A.context.close()
+  await B.context.close()
+  await A.b.close()
+  await B.b.close()
+  host.kill()
+}
+
+console.log(failures.length ? `\n${failures.length} FAILED` : '\nALL PASSED')
+process.exit(failures.length ? 1 : 0)

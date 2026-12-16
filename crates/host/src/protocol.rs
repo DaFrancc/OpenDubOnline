@@ -1,0 +1,234 @@
+//! What the host program and the browsers say to each other, and the clip
+//! manifest. `cargo test` writes these types as TypeScript into
+//! web/src/protocol, so the site uses the same definitions.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+/// A clip's description: its characters, their lines and the cuts between
+/// scenes. Stored as manifest.json in the clip's folder and in .odub packages.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]
+#[serde(default)]
+#[ts(export)]
+pub struct Manifest {
+    /// The format's version, 1 for now.
+    pub format: u32,
+    pub title: String,
+    /// Seconds.
+    pub duration: f64,
+    /// False for a video without sound: no background, guide or scoring.
+    pub has_audio: bool,
+    /// True once the voices have been separated from the background.
+    pub separated: bool,
+    pub characters: Vec<Character>,
+    pub lines: Vec<Line>,
+    /// Times (seconds) where the picture cuts to a new shot.
+    pub cuts: Vec<f64>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]
+#[serde(default)]
+#[ts(export)]
+pub struct Character {
+    pub id: String,
+    pub name: String,
+    /// A CSS colour such as #e0569b.
+    pub color: String,
+    /// A picture of the character: a file name in the clip's stills folder.
+    pub still: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]
+#[serde(default)]
+#[ts(export)]
+pub struct Line {
+    pub id: String,
+    /// The id of the character who says it.
+    pub character: String,
+    /// Seconds from the start of the clip.
+    pub start: f64,
+    pub end: f64,
+    pub text: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum Phase {
+    /// Players join, calibrate and pick characters; the host prepares clips.
+    Lobby,
+    /// Everyone records their lines.
+    Recording,
+    /// The host program is putting the takes together.
+    Mixing,
+    /// Everyone watches the result together.
+    Watching,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct PlayerInfo {
+    pub id: String,
+    pub name: String,
+    /// Playing on the host's own machine, with control of the game.
+    pub host: bool,
+    pub connected: bool,
+    /// The delay measured by calibration, from sound out to microphone in.
+    pub latency_ms: Option<f64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(tag = "state", rename_all = "snake_case")]
+#[ts(export)]
+pub enum ClipStatus {
+    Ready,
+    /// A job is running: converting, downloading the voice model, separating.
+    Working {
+        task: String,
+        progress: f32,
+    },
+    Failed {
+        message: String,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ClipSummary {
+    pub id: String,
+    pub title: String,
+    pub duration: f64,
+    pub has_audio: bool,
+    pub separated: bool,
+    pub characters: u32,
+    pub lines: u32,
+    pub status: ClipStatus,
+    /// Goes up each time the clip's files change, so browsers fetch them anew.
+    pub revision: u32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct TakeInfo {
+    /// Who recorded it.
+    pub player: String,
+    /// How well it matches the original line, 0 to 100, when there is one.
+    pub score: Option<u32>,
+    /// Goes up with each retake.
+    pub revision: u32,
+    /// Clip time of the take's first sample.
+    pub start: f64,
+}
+
+/// Where the shared playback is. While playing, the position at server time
+/// `t` is `position + (t - at) / 1000`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Playback {
+    pub playing: bool,
+    /// Seconds into the clip.
+    pub position: f64,
+    /// Server time, milliseconds since 1970, when the clip was at `position`.
+    pub at: f64,
+}
+
+/// Everything every browser shows. Sent whole whenever it changes.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct GameState {
+    pub phase: Phase,
+    pub players: Vec<PlayerInfo>,
+    pub clips: Vec<ClipSummary>,
+    /// The clip being played.
+    pub clip: Option<String>,
+    /// Character id to player id.
+    pub cast: BTreeMap<String, String>,
+    /// Line id to its take.
+    pub takes: BTreeMap<String, TakeInfo>,
+    /// Goes up with each new mix; 0 before the first.
+    pub mix_revision: u32,
+    pub playback: Playback,
+    /// Something every player should see, such as why mixing failed.
+    pub notice: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(tag = "type", rename_all = "snake_case")]
+#[ts(export)]
+pub enum ClientMessage {
+    /// The first message. `token` is the browser's own secret, kept so a player
+    /// who reloads the page comes back as the same player.
+    Join {
+        token: String,
+        name: String,
+    },
+    /// For clock sync: `client` is the browser's clock in milliseconds.
+    Ping {
+        client: f64,
+    },
+    SetLatency {
+        ms: f64,
+    },
+    /// A player may take a free character or give up their own; the host may
+    /// cast anyone.
+    Cast {
+        character: String,
+        player: Option<String>,
+    },
+    // The rest are the host's.
+    SelectClip {
+        clip: Option<String>,
+    },
+    SaveManifest {
+        clip: String,
+        manifest: Manifest,
+    },
+    DeleteClip {
+        clip: String,
+    },
+    Separate {
+        clip: String,
+    },
+    StartRecording,
+    FinishRecording,
+    ClearTakes,
+    Playback {
+        playing: bool,
+        position: f64,
+    },
+    BackToLobby,
+    RemovePlayer {
+        player: String,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(tag = "type", rename_all = "snake_case")]
+#[ts(export)]
+pub enum ServerMessage {
+    Welcome { player: String, host: bool, version: String },
+    State { state: GameState },
+    Pong { client: f64, server: f64 },
+    Error { message: String },
+}
+
+/// The answer to GET /api/compare/{line}: loudness envelopes of the original
+/// line and the take, 100 values a second from `start`, each 0 to 1.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Comparison {
+    pub start: f64,
+    pub reference: Vec<f32>,
+    pub take: Vec<f32>,
+    pub score: Option<u32>,
+}
+
+/// A stretch of speech found in a clip, from GET /api/clips/{id}/find-lines.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Segment {
+    pub start: f64,
+    pub end: f64,
+}

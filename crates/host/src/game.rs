@@ -1,0 +1,810 @@
+//! The game: players, the phase, the clip library, casting, takes and mixes.
+//!
+//! One game per host program. Its state lives behind a mutex; every change
+//! publishes a fresh copy of the [`GameState`] that each connection sends to
+//! its browser.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result, anyhow, bail};
+use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
+
+use crate::library;
+use crate::media;
+use crate::protocol::*;
+use crate::score::{self, Audio};
+
+pub struct Paths {
+    pub clips: PathBuf,
+    pub session: PathBuf,
+    pub models: PathBuf,
+    pub uploads: PathBuf,
+}
+
+impl Paths {
+    pub fn new(data: &Path) -> Result<Self> {
+        let paths = Self {
+            clips: data.join("clips"),
+            session: data.join("session"),
+            models: data.join("models"),
+            uploads: data.join("uploads"),
+        };
+        for dir in [&paths.clips, &paths.session, &paths.models, &paths.uploads] {
+            std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
+        }
+        // Uploads left over from a run that stopped part way.
+        for entry in std::fs::read_dir(&paths.uploads)?.flatten() {
+            let _ = std::fs::remove_file(entry.path());
+        }
+        Ok(paths)
+    }
+
+    pub fn clip(&self, id: &str) -> PathBuf {
+        self.clips.join(id)
+    }
+
+    pub fn takes(&self, clip: &str) -> PathBuf {
+        self.session.join(clip).join("takes")
+    }
+}
+
+/// What is kept beside each take's WAV.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TakeMeta {
+    pub player: String,
+    /// Clip time of the take's first sample.
+    pub start: f64,
+    pub length: f64,
+    pub gain: f32,
+    pub score: Option<u32>,
+    pub revision: u32,
+}
+
+struct Inner {
+    state: GameState,
+    /// Each browser's secret token, to its player id.
+    tokens: HashMap<String, String>,
+    /// Open connections per player.
+    connections: HashMap<String, usize>,
+    manifests: HashMap<String, Manifest>,
+    /// The selected clip's takes, by line id.
+    takes: HashMap<String, TakeMeta>,
+    /// The audio takes are compared with: (clip, revision, audio).
+    reference: Option<(String, u32, Arc<Audio>)>,
+    /// The mix revision the last export was made from.
+    exported: u32,
+}
+
+pub struct Game {
+    pub paths: Paths,
+    inner: Mutex<Inner>,
+    state_tx: watch::Sender<Arc<GameState>>,
+    /// One voice separation at a time: it uses every core.
+    separating: tokio::sync::Mutex<()>,
+    /// One export at a time.
+    exporting: tokio::sync::Mutex<()>,
+}
+
+pub fn now_ms() -> f64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64() * 1000.0)
+}
+
+pub fn new_id() -> String {
+    use rand::Rng;
+    const CHARS: &[u8] = b"abcdefghijkmnpqrstuvwxyz23456789";
+    let mut rng = rand::rng();
+    (0..10).map(|_| CHARS[rng.random_range(0..CHARS.len())] as char).collect()
+}
+
+type Reply = Result<(), String>;
+
+impl Game {
+    pub fn new(paths: Paths) -> Result<Arc<Self>> {
+        let mut manifests = HashMap::new();
+        let mut clips = Vec::new();
+        for (id, manifest) in library::load_all(&paths.clips) {
+            clips.push(summary(&id, &manifest, ClipStatus::Ready, 1));
+            manifests.insert(id, manifest);
+        }
+        clips.sort_by(|a, b| a.title.cmp(&b.title));
+        let state = GameState {
+            phase: Phase::Lobby,
+            players: Vec::new(),
+            clips,
+            clip: None,
+            cast: BTreeMap::new(),
+            takes: BTreeMap::new(),
+            mix_revision: 0,
+            playback: Playback::default(),
+            notice: None,
+        };
+        let (state_tx, _) = watch::channel(Arc::new(state.clone()));
+        Ok(Arc::new(Self {
+            paths,
+            inner: Mutex::new(Inner {
+                state,
+                tokens: HashMap::new(),
+                connections: HashMap::new(),
+                manifests,
+                takes: HashMap::new(),
+                reference: None,
+                exported: 0,
+            }),
+            state_tx,
+            separating: tokio::sync::Mutex::new(()),
+            exporting: tokio::sync::Mutex::new(()),
+        }))
+    }
+
+    pub fn subscribe(&self) -> watch::Receiver<Arc<GameState>> {
+        self.state_tx.subscribe()
+    }
+
+    /// Changes the game and sends the new state to everyone.
+    fn update<R>(&self, f: impl FnOnce(&mut Inner) -> R) -> R {
+        let mut inner = self.inner.lock().expect("game lock");
+        let result = f(&mut inner);
+        inner.state.takes = inner
+            .takes
+            .iter()
+            .map(|(line, t)| {
+                (
+                    line.clone(),
+                    TakeInfo { player: t.player.clone(), score: t.score, revision: t.revision, start: t.start },
+                )
+            })
+            .collect();
+        self.state_tx.send_replace(Arc::new(inner.state.clone()));
+        result
+    }
+
+    fn read<R>(&self, f: impl FnOnce(&Inner) -> R) -> R {
+        f(&self.inner.lock().expect("game lock"))
+    }
+
+    // Players.
+
+    /// A browser joined, or came back. Returns its player id.
+    pub fn join(&self, token: &str, name: &str, host: bool) -> String {
+        let name: String = name.trim().chars().filter(|c| !c.is_control()).take(24).collect();
+        let name = if name.is_empty() { "Player".to_string() } else { name };
+        self.update(|g| {
+            let id = g.tokens.entry(token.to_string()).or_insert_with(new_id).clone();
+            *g.connections.entry(id.clone()).or_default() += 1;
+            match g.state.players.iter_mut().find(|p| p.id == id) {
+                Some(p) => {
+                    p.name = name;
+                    p.connected = true;
+                    p.host = host;
+                }
+                None => {
+                    g.state.players.push(PlayerInfo { id: id.clone(), name, host, connected: true, latency_ms: None })
+                }
+            }
+            id
+        })
+    }
+
+    pub fn leave(&self, player: &str) {
+        self.update(|g| {
+            let count = g.connections.entry(player.to_string()).or_default();
+            *count = count.saturating_sub(1);
+            if *count == 0
+                && let Some(p) = g.state.players.iter_mut().find(|p| p.id == player)
+            {
+                p.connected = false;
+            }
+        });
+    }
+
+    pub fn player_for_token(&self, token: &str) -> Option<String> {
+        self.read(|g| g.tokens.get(token).cloned())
+    }
+
+    // Messages from browsers.
+
+    pub fn handle(self: &Arc<Self>, player: &str, host: bool, message: ClientMessage) -> Reply {
+        use ClientMessage::*;
+        let host_only = |name: &str| if host { Ok(()) } else { Err(format!("only the host can {name}")) };
+        match message {
+            Join { .. } | Ping { .. } => Ok(()),
+            SetLatency { ms } => {
+                if !(0.0..=1000.0).contains(&ms) {
+                    return Err("that delay is out of range".into());
+                }
+                self.update(|g| {
+                    if let Some(p) = g.state.players.iter_mut().find(|p| p.id == player) {
+                        p.latency_ms = Some(ms);
+                    }
+                });
+                Ok(())
+            }
+            Cast { character, player: to } => self.cast(player, host, character, to),
+            SelectClip { clip } => {
+                host_only("choose the clip")?;
+                self.select_clip(clip)
+            }
+            SaveManifest { clip, manifest } => {
+                host_only("edit clips")?;
+                self.save_manifest(&clip, manifest)
+            }
+            DeleteClip { clip } => {
+                host_only("delete clips")?;
+                self.delete_clip(&clip)
+            }
+            Separate { clip } => {
+                host_only("separate voices")?;
+                self.start_separation(clip)
+            }
+            StartRecording => {
+                host_only("start recording")?;
+                self.update(|g| {
+                    let Some(clip) = &g.state.clip else { return Err("choose a clip first".to_string()) };
+                    if g.manifests.get(clip).is_none_or(|m| m.lines.is_empty()) {
+                        return Err("this clip has no lines yet: add some in the editor".into());
+                    }
+                    if !g.state.clips.iter().any(|c| &c.id == clip && matches!(c.status, ClipStatus::Ready)) {
+                        return Err("this clip is still being worked on".into());
+                    }
+                    g.state.phase = Phase::Recording;
+                    g.state.notice = None;
+                    Ok(())
+                })
+            }
+            FinishRecording => {
+                host_only("finish recording")?;
+                self.start_mix()
+            }
+            ClearTakes => {
+                host_only("clear the takes")?;
+                let clip = self.read(|g| g.state.clip.clone());
+                if let Some(clip) = clip {
+                    let _ = std::fs::remove_dir_all(self.paths.session.join(&clip));
+                }
+                self.update(|g| {
+                    g.takes.clear();
+                    g.state.mix_revision = 0;
+                    if g.state.phase == Phase::Watching {
+                        g.state.phase = Phase::Recording;
+                    }
+                });
+                Ok(())
+            }
+            Playback { playing, position } => {
+                host_only("control playback")?;
+                self.update(|g| {
+                    g.state.playback = crate::protocol::Playback { playing, position: position.max(0.0), at: now_ms() };
+                });
+                Ok(())
+            }
+            BackToLobby => {
+                host_only("go back to the lobby")?;
+                self.update(|g| {
+                    g.state.phase = Phase::Lobby;
+                    g.state.playback.playing = false;
+                });
+                Ok(())
+            }
+            RemovePlayer { player: who } => {
+                host_only("remove players")?;
+                self.update(|g| {
+                    if g.connections.get(&who).copied().unwrap_or(0) > 0 {
+                        return Err("that player is still connected".to_string());
+                    }
+                    g.state.players.retain(|p| p.id != who);
+                    g.tokens.retain(|_, id| *id != who);
+                    g.state.cast.retain(|_, id| *id != who);
+                    Ok(())
+                })
+            }
+        }
+    }
+
+    fn cast(&self, player: &str, host: bool, character: String, to: Option<String>) -> Reply {
+        self.update(|g| {
+            let Some(clip) = &g.state.clip else { return Err("no clip is chosen".to_string()) };
+            if !g.manifests.get(clip).is_some_and(|m| m.characters.iter().any(|c| c.id == character)) {
+                return Err("there is no such character".into());
+            }
+            let current = g.state.cast.get(&character).cloned();
+            if !host {
+                let allowed = match (&to, &current) {
+                    (Some(to), None) => to == player,
+                    (None, Some(cur)) => cur == player,
+                    (Some(to), Some(cur)) => to == player && cur == player,
+                    (None, None) => true,
+                };
+                if !allowed {
+                    return Err("that character is taken".into());
+                }
+            }
+            match to {
+                Some(to) => {
+                    if !g.state.players.iter().any(|p| p.id == to) {
+                        return Err("there is no such player".into());
+                    }
+                    g.state.cast.insert(character, to);
+                }
+                None => {
+                    g.state.cast.remove(&character);
+                }
+            }
+            Ok(())
+        })
+    }
+
+    fn select_clip(&self, clip: Option<String>) -> Reply {
+        let takes = match &clip {
+            Some(id) => {
+                if !self.read(|g| g.manifests.contains_key(id)) {
+                    return Err("there is no such clip".into());
+                }
+                load_takes(&self.paths.takes(id))
+            }
+            None => HashMap::new(),
+        };
+        let mix_exists = clip.as_ref().is_some_and(|id| self.paths.session.join(id).join("mix.m4a").exists());
+        self.update(|g| {
+            if g.state.phase != Phase::Lobby {
+                return Err("change clips from the lobby".to_string());
+            }
+            if g.state.clip != clip {
+                g.state.cast.clear();
+            }
+            g.state.clip = clip;
+            g.takes = takes;
+            g.state.mix_revision = if mix_exists { g.state.mix_revision.max(1) } else { 0 };
+            g.exported = 0;
+            Ok(())
+        })
+    }
+
+    fn save_manifest(&self, clip: &str, mut manifest: Manifest) -> Reply {
+        let current = self.read(|g| g.manifests.get(clip).cloned()).ok_or("there is no such clip")?;
+        // What the editor cannot change: the media.
+        manifest.format = 1;
+        manifest.duration = current.duration;
+        manifest.has_audio = current.has_audio;
+        manifest.separated = current.separated;
+        library::validate(&manifest).map_err(|e| e.to_string())?;
+        library::write_manifest(&self.paths.clip(clip), &manifest).map_err(|e| e.to_string())?;
+        self.update(|g| {
+            g.manifests.insert(clip.to_string(), manifest.clone());
+            set_summary(g, clip, &manifest, None);
+            if let Some(c) = g.state.clips.iter_mut().find(|c| c.id == clip) {
+                c.revision += 1;
+            }
+            // Casting for characters that are gone.
+            if g.state.clip.as_deref() == Some(clip) {
+                g.state.cast.retain(|c, _| manifest.characters.iter().any(|m| &m.id == c));
+            }
+        });
+        Ok(())
+    }
+
+    fn delete_clip(&self, clip: &str) -> Reply {
+        self.update(|g| {
+            if g.state.clip.as_deref() == Some(clip) && g.state.phase != Phase::Lobby {
+                return Err("this clip is being played".to_string());
+            }
+            if g.state.clips.iter().any(|c| c.id == clip && matches!(c.status, ClipStatus::Working { .. })) {
+                return Err("this clip is still being worked on".into());
+            }
+            g.manifests.remove(clip);
+            g.state.clips.retain(|c| c.id != clip);
+            if g.state.clip.as_deref() == Some(clip) {
+                g.state.clip = None;
+                g.state.cast.clear();
+                g.takes.clear();
+            }
+            Ok(())
+        })?;
+        let _ = std::fs::remove_dir_all(self.paths.clip(clip));
+        let _ = std::fs::remove_dir_all(self.paths.session.join(clip));
+        Ok(())
+    }
+
+    fn set_status(&self, clip: &str, status: ClipStatus) {
+        self.update(|g| {
+            if let Some(c) = g.state.clips.iter_mut().find(|c| c.id == clip) {
+                c.status = status;
+            }
+        });
+    }
+
+    pub fn manifest(&self, clip: &str) -> Option<Manifest> {
+        self.read(|g| g.manifests.get(clip).cloned())
+    }
+
+    pub fn current_clip(&self) -> Option<(String, Manifest)> {
+        self.read(|g| g.state.clip.clone().and_then(|c| g.manifests.get(&c).cloned().map(|m| (c, m))))
+    }
+
+    // Importing.
+
+    /// Adds a clip from an uploaded video and converts it in the background.
+    pub fn import_video(self: &Arc<Self>, upload: PathBuf, file_name: &str) -> String {
+        let id = new_id();
+        let title = Path::new(file_name).file_stem().map_or("Clip".into(), |s| s.to_string_lossy().into_owned());
+        let manifest = Manifest { format: 1, title, ..Default::default() };
+        self.update(|g| {
+            let status = ClipStatus::Working { task: "Converting video".into(), progress: 0.0 };
+            g.state.clips.push(summary(&id, &manifest, status, 0));
+        });
+        let game = self.clone();
+        let clip = id.clone();
+        tokio::spawn(async move {
+            let result = game.convert(&clip, &upload, manifest).await;
+            let _ = std::fs::remove_file(&upload);
+            game.finish_job(&clip, result);
+        });
+        id
+    }
+
+    async fn convert(&self, clip: &str, upload: &Path, mut manifest: Manifest) -> Result<()> {
+        let dir = self.paths.clip(clip);
+        std::fs::create_dir_all(&dir)?;
+        let result = async {
+            let probe = media::probe(upload).await?;
+            if !probe.has_video {
+                bail!("this file has no video in it");
+            }
+            let mut last = 0.0;
+            media::convert(upload, &dir, &probe, |p| {
+                if p - last >= 0.01 {
+                    last = p;
+                    self.set_status(clip, ClipStatus::Working { task: "Converting video".into(), progress: p });
+                }
+            })
+            .await?;
+            manifest.duration = media::probe(&dir.join("video.mp4")).await.map_or(probe.duration, |p| p.duration);
+            manifest.has_audio = probe.has_audio;
+            library::write_manifest(&dir, &manifest)?;
+            self.update(|g| {
+                g.manifests.insert(clip.to_string(), manifest.clone());
+                set_summary(g, clip, &manifest, Some(ClipStatus::Ready));
+            });
+            Ok(())
+        }
+        .await;
+        if result.is_err() {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        result
+    }
+
+    /// Adds a clip from an uploaded .odub package.
+    pub fn import_package(self: &Arc<Self>, upload: PathBuf) -> String {
+        let id = new_id();
+        let placeholder = Manifest { format: 1, title: "Opening package".into(), ..Default::default() };
+        self.update(|g| {
+            let status = ClipStatus::Working { task: "Opening package".into(), progress: 0.0 };
+            g.state.clips.push(summary(&id, &placeholder, status, 0));
+        });
+        let game = self.clone();
+        let clip = id.clone();
+        tokio::spawn(async move {
+            let dir = game.paths.clip(&clip);
+            let result = library::unpack(&upload, &dir).await;
+            let _ = std::fs::remove_file(&upload);
+            let result = result.map(|manifest| {
+                game.update(|g| {
+                    g.manifests.insert(clip.clone(), manifest.clone());
+                    set_summary(g, &clip, &manifest, Some(ClipStatus::Ready));
+                });
+            });
+            if result.is_err() {
+                let _ = std::fs::remove_dir_all(&dir);
+            }
+            game.finish_job(&clip, result);
+        });
+        id
+    }
+
+    /// Marks a clip ready, or failed with the job's error.
+    fn finish_job(&self, clip: &str, result: Result<()>) {
+        match result {
+            Ok(()) => self.set_status(clip, ClipStatus::Ready),
+            Err(e) => {
+                tracing::warn!("clip {clip}: {e:#}");
+                self.set_status(clip, ClipStatus::Failed { message: format!("{e:#}") });
+            }
+        }
+    }
+
+    // Voice separation.
+
+    fn start_separation(self: &Arc<Self>, clip: String) -> Reply {
+        let manifest = self.manifest(&clip).ok_or("there is no such clip")?;
+        if !manifest.has_audio {
+            return Err("this clip has no sound to separate".into());
+        }
+        let busy = self.read(|g| {
+            g.state.clips.iter().any(|c| c.id == clip && matches!(c.status, ClipStatus::Working { .. }))
+                || (g.state.clip.as_deref() == Some(clip.as_str()) && g.state.phase != Phase::Lobby)
+        });
+        if busy {
+            return Err("this clip is busy".into());
+        }
+        self.set_status(&clip, ClipStatus::Working { task: "Waiting to separate voices".into(), progress: 0.0 });
+        let game = self.clone();
+        tokio::spawn(async move {
+            let _turn = game.separating.lock().await;
+            let result = game.separate(&clip).await;
+            game.finish_job(&clip, result);
+        });
+        Ok(())
+    }
+
+    async fn separate(self: &Arc<Self>, clip: &str) -> Result<()> {
+        let dir = self.paths.clip(clip);
+        let model = self.paths.models.join(crate::separate::MODEL_FILE);
+        let game = self.clone();
+        let id = clip.to_string();
+        let model_path = model.clone();
+        tokio::task::spawn_blocking(move || {
+            library::ensure_model(&model_path, |p| {
+                game.set_status(&id, ClipStatus::Working { task: "Downloading the voice model".into(), progress: p });
+            })
+        })
+        .await??;
+
+        let game = self.clone();
+        let id = clip.to_string();
+        let input = dir.join("original.wav");
+        let (voices_wav, background_wav) = (dir.join("voices.wav"), dir.join("background.wav"));
+        let (v, b) = (voices_wav.clone(), background_wav.clone());
+        tokio::task::spawn_blocking(move || -> Result<()> {
+            game.set_status(&id, ClipStatus::Working { task: "Separating voices".into(), progress: 0.0 });
+            let mix = crate::separate::read_stereo(&input)?;
+            let mut separator = crate::separate::Separator::load(&model)?;
+            let (voices, rest) = separator.separate(&mix, |p| {
+                game.set_status(&id, ClipStatus::Working { task: "Separating voices".into(), progress: p * 0.95 });
+            })?;
+            crate::separate::write_stereo(&v, &voices)?;
+            crate::separate::write_stereo(&b, &rest)?;
+            Ok(())
+        })
+        .await??;
+        media::encode_m4a(&voices_wav, &dir.join("voices.m4a")).await?;
+        media::encode_m4a(&background_wav, &dir.join("background.m4a")).await?;
+
+        let mut manifest = self.manifest(clip).ok_or_else(|| anyhow!("the clip was deleted"))?;
+        manifest.separated = true;
+        library::write_manifest(&dir, &manifest)?;
+        self.update(|g| {
+            g.manifests.insert(clip.to_string(), manifest.clone());
+            set_summary(g, clip, &manifest, None);
+            if let Some(c) = g.state.clips.iter_mut().find(|c| c.id == clip) {
+                c.revision += 1;
+            }
+            if g.reference.as_ref().is_some_and(|(c, _, _)| c == clip) {
+                g.reference = None;
+            }
+        });
+        Ok(())
+    }
+
+    // Takes.
+
+    /// The audio takes are compared with and levelled against: the separated
+    /// voices, or the original sound.
+    fn reference(&self, clip: &str) -> Result<Option<Arc<Audio>>> {
+        let manifest = self.manifest(clip).ok_or_else(|| anyhow!("there is no such clip"))?;
+        if !manifest.has_audio {
+            return Ok(None);
+        }
+        let revision = self.read(|g| g.state.clips.iter().find(|c| c.id == clip).map_or(0, |c| c.revision));
+        if let Some(audio) = self
+            .read(|g| g.reference.as_ref().filter(|(c, r, _)| c == clip && *r == revision).map(|(_, _, a)| a.clone()))
+        {
+            return Ok(Some(audio));
+        }
+        let dir = self.paths.clip(clip);
+        let file = if manifest.separated { dir.join("voices.wav") } else { dir.join("original.wav") };
+        let audio = Arc::new(Audio::read(&file)?);
+        self.update(|g| g.reference = Some((clip.to_string(), revision, audio.clone())));
+        Ok(Some(audio))
+    }
+
+    /// Stores a take a player uploaded. `start` is the clip time of its first
+    /// sample. Returns the score.
+    pub fn add_take(&self, player: &str, host: bool, line_id: &str, start: f64, wav: &[u8]) -> Result<Option<u32>> {
+        let (clip, manifest) = self.current_clip().ok_or_else(|| anyhow!("no clip is chosen"))?;
+        let (phase, caster) = self.read(|g| (g.state.phase, g.state.cast.clone()));
+        if phase != Phase::Recording {
+            bail!("recording has not started");
+        }
+        let line = manifest.lines.iter().find(|l| l.id == line_id).ok_or_else(|| anyhow!("there is no such line"))?;
+        if !host && caster.get(&line.character).map(String::as_str) != Some(player) {
+            bail!("that line is not yours");
+        }
+        if !start.is_finite() {
+            bail!("the take has no start time");
+        }
+
+        let dir = self.paths.takes(&clip);
+        std::fs::create_dir_all(&dir)?;
+        let part = dir.join(format!("{line_id}.part"));
+        std::fs::write(&part, wav)?;
+        let audio = match Audio::read(&part) {
+            Ok(a) => a,
+            Err(e) => {
+                let _ = std::fs::remove_file(&part);
+                return Err(e.context("the take is not a WAV file"));
+            }
+        };
+        let length = audio.length();
+
+        // Level the take to the original voice, or to a usual speaking level.
+        let (from, to) = (line.start - media::TAKE_LEAD - start, line.end + media::TAKE_TAIL - start);
+        let take_level = audio.speech_level(from.max(0.0), to.max(0.0));
+        let reference = self.reference(&clip)?;
+        let target = reference.as_ref().map_or(0.1, |r| r.speech_level(line.start, line.end)).max(0.02);
+        let gain = if take_level > 1e-4 { (target / take_level).clamp(0.25, 8.0) } else { 1.0 };
+
+        let score = reference.as_ref().map(|r| {
+            let (a, b) = score::compare_window(line.start, line.end);
+            score::score(&r.envelope(a, b - a), &audio.envelope(a - start, b - a))
+        });
+
+        let revision = self.read(|g| g.takes.get(line_id).map_or(0, |t| t.revision)) + 1;
+        let meta = TakeMeta { player: player.to_string(), start, length, gain, score, revision };
+        std::fs::rename(&part, dir.join(format!("{line_id}.wav")))?;
+        std::fs::write(dir.join(format!("{line_id}.json")), serde_json::to_vec(&meta)?)?;
+        self.update(|g| {
+            if g.state.clip.as_deref() == Some(clip.as_str()) {
+                g.takes.insert(line_id.to_string(), meta);
+            }
+        });
+        Ok(score)
+    }
+
+    pub fn compare(&self, line_id: &str) -> Result<Comparison> {
+        let (clip, manifest) = self.current_clip().ok_or_else(|| anyhow!("no clip is chosen"))?;
+        let line = manifest.lines.iter().find(|l| l.id == line_id).ok_or_else(|| anyhow!("there is no such line"))?;
+        let (a, b) = score::compare_window(line.start, line.end);
+        let reference = self.reference(&clip)?.map(|r| r.envelope(a, b - a)).unwrap_or_default();
+        let meta = self.read(|g| g.takes.get(line_id).cloned());
+        let (take, score) = match meta {
+            Some(meta) => {
+                let audio = Audio::read(&self.paths.takes(&clip).join(format!("{line_id}.wav")))?;
+                (audio.envelope(a - meta.start, b - a), meta.score)
+            }
+            None => (Vec::new(), None),
+        };
+        Ok(Comparison { start: a, reference, take, score })
+    }
+
+    pub fn find_lines(&self, clip: &str) -> Result<Vec<Segment>> {
+        let manifest = self.manifest(clip).ok_or_else(|| anyhow!("there is no such clip"))?;
+        if !manifest.has_audio {
+            bail!("this clip has no sound");
+        }
+        let dir = self.paths.clip(clip);
+        let file = if manifest.separated { dir.join("voices.wav") } else { dir.join("original.wav") };
+        Ok(score::find_speech(&Audio::read(&file)?))
+    }
+
+    // Mixing and export.
+
+    fn start_mix(self: &Arc<Self>) -> Reply {
+        self.update(|g| {
+            if g.state.phase != Phase::Recording && g.state.phase != Phase::Watching {
+                return Err("start recording first".to_string());
+            }
+            g.state.phase = Phase::Mixing;
+            g.state.notice = None;
+            Ok(())
+        })?;
+        let game = self.clone();
+        tokio::spawn(async move {
+            match game.mix().await {
+                Ok(()) => game.update(|g| {
+                    g.state.phase = Phase::Watching;
+                    g.state.mix_revision += 1;
+                    g.state.playback = Playback { playing: false, position: 0.0, at: now_ms() };
+                }),
+                Err(e) => {
+                    tracing::warn!("mixing failed: {e:#}");
+                    game.update(|g| {
+                        g.state.phase = Phase::Recording;
+                        g.state.notice = Some(format!("Mixing failed: {e:#}"));
+                    })
+                }
+            }
+        });
+        Ok(())
+    }
+
+    async fn mix(&self) -> Result<()> {
+        let (clip, manifest) = self.current_clip().ok_or_else(|| anyhow!("no clip is chosen"))?;
+        let metas = self.read(|g| g.takes.clone());
+        let dir = self.paths.takes(&clip);
+        let takes: Vec<media::MixTake> = manifest
+            .lines
+            .iter()
+            .filter_map(|line| {
+                let meta = metas.get(&line.id)?;
+                Some(media::MixTake {
+                    line,
+                    file: dir.join(format!("{}.wav", line.id)),
+                    start: meta.start,
+                    length: meta.length,
+                    gain: meta.gain,
+                })
+            })
+            .collect();
+        let session = self.paths.session.join(&clip);
+        std::fs::create_dir_all(&session)?;
+        let part = session.join("mix.part.m4a");
+        media::mix(&self.paths.clip(&clip), &manifest, &takes, &part).await?;
+        std::fs::rename(&part, session.join("mix.m4a"))?;
+        Ok(())
+    }
+
+    /// Makes (or reuses) the finished dub as a video. Returns its path and a
+    /// file name for it.
+    pub async fn export(&self) -> Result<(PathBuf, String)> {
+        let _turn = self.exporting.lock().await;
+        let (clip, manifest) = self.current_clip().ok_or_else(|| anyhow!("no clip is chosen"))?;
+        let (mix_revision, exported) = self.read(|g| (g.state.mix_revision, g.exported));
+        if mix_revision == 0 {
+            bail!("there is no mix yet");
+        }
+        let session = self.paths.session.join(&clip);
+        let out = session.join("dub.mp4");
+        if exported != mix_revision || !out.exists() {
+            let part = session.join("dub.part.mp4");
+            media::export(&self.paths.clip(&clip), &session.join("mix.m4a"), &manifest, &part).await?;
+            std::fs::rename(&part, &out)?;
+            self.update(|g| g.exported = mix_revision);
+        }
+        let name: String =
+            manifest.title.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { '_' }).collect();
+        Ok((out, format!("{} (dub).mp4", name.trim())))
+    }
+}
+
+fn summary(id: &str, m: &Manifest, status: ClipStatus, revision: u32) -> ClipSummary {
+    ClipSummary {
+        id: id.to_string(),
+        title: m.title.clone(),
+        duration: m.duration,
+        has_audio: m.has_audio,
+        separated: m.separated,
+        characters: m.characters.len() as u32,
+        lines: m.lines.len() as u32,
+        status,
+        revision,
+    }
+}
+
+fn set_summary(g: &mut Inner, clip: &str, m: &Manifest, status: Option<ClipStatus>) {
+    if let Some(c) = g.state.clips.iter_mut().find(|c| c.id == clip) {
+        let status = status.unwrap_or_else(|| c.status.clone());
+        *c = summary(clip, m, status, c.revision.max(1));
+    }
+    g.state.clips.sort_by_key(|c| c.title.to_lowercase());
+}
+
+fn load_takes(dir: &Path) -> HashMap<String, TakeMeta> {
+    let mut takes = HashMap::new();
+    let Ok(entries) = std::fs::read_dir(dir) else { return takes };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().is_some_and(|e| e == "json")
+            && let Some(line) = path.file_stem().map(|s| s.to_string_lossy().into_owned())
+            && path.with_extension("wav").exists()
+            && let Ok(meta) =
+                std::fs::read(&path).map_err(anyhow::Error::from).and_then(|b| Ok(serde_json::from_slice(&b)?))
+        {
+            takes.insert(line, meta);
+        }
+    }
+    takes
+}

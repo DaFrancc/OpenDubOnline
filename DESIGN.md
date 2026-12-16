@@ -7,7 +7,8 @@ from a link, Jackbox style. Voice chat is not part of the game: people talk on D
 
 - **The host runs a program; everyone plays in a browser.** The host program serves the
   game and does the heavy work on the host's machine. Players, the host included, use
-  the website it serves. There is no public server.
+  the website it serves. There is no public server. Whoever connects from the host's
+  own machine (a loopback address) is the host.
 - **Friends connect straight to the host.** For now the host forwards a port on their
   router and friends open `https://HOST-IP:PORT`.
 - **HTTPS with a self-signed certificate.** Browsers only allow the microphone on HTTPS
@@ -17,7 +18,7 @@ from a link, Jackbox style. Voice chat is not part of the game: people talk on D
   The browser records raw audio and sends the whole take to the host program.
 - **Playback happens in each browser.** Everyone already has the video from recording,
   so after a round the host program sends one mixed audio track and the browsers play
-  the video with it. The host keeps everyone roughly in step. Nobody streams a window.
+  the video with it, kept in step by the host's clock. Nobody streams a window.
 - **Languages:** Rust for the host program, TypeScript with Svelte for the site.
 
 ## Parts
@@ -26,57 +27,74 @@ from a link, Jackbox style. Voice chat is not part of the game: people talk on D
 
 | Job | How |
 |---|---|
-| Web server, game messages | axum and tokio; one WebSocket per player |
+| Web server, game messages | axum and tokio; one WebSocket per player, carrying the whole game state whenever it changes |
 | HTTPS | rustls (through axum-server), certificate from rcgen |
 | Serving the site | rust-embed: the built site is inside the program, so it is one file |
-| Converting video, mixing, export | ffmpeg, shipped beside the program and run as a command |
-| Separating voices from music and effects | A Demucs model on ONNX Runtime (the `ort` crate); once per clip, when it is imported |
-| Waveform-matching score | Loudness and pitch envelopes compared by dynamic time warping (rustfft) |
+| Converting video, mixing, export | ffmpeg, on the PATH or beside the program, run as a command |
+| Separating voices from music and effects | An MDX-Net model (Kim Vocal 2, from Ultimate Vocal Remover) on ONNX Runtime (the `ort` crate); once per clip, on request. The model (64 MB) is downloaded from UVR's GitHub releases the first time and checked against its SHA-256 |
+| Scoring and levelling takes, finding speech | Loudness envelopes, 100 values a second |
 | Clip packages | serde and zip |
-| Message types shared with the site | ts-rs generates the TypeScript from the Rust types |
+| Message types shared with the site | ts-rs writes TypeScript from the Rust types during `cargo test` |
+
+Separation runs on the CPU at about twice real time on four cores (a 20-second clip
+takes 10 seconds). On the test clip it raised the voices' signal-to-distortion ratio
+from 1 dB (the mix itself) to 10 dB.
 
 ### Site (`web/`, TypeScript and Svelte)
 
 | Job | How |
 |---|---|
-| Recording | getUserMedia with echo cancellation, noise suppression and auto gain off; an AudioWorklet captures raw PCM with a known start time (MediaRecorder compresses and does not say exactly when it started) |
-| Playback | `<video>` plus Web Audio for the mixed track |
-| Subtitles | WebVTT, which browsers show natively |
-| Waveforms | Canvas |
+| Recording | getUserMedia with echo cancellation, noise suppression and auto gain off; an AudioWorklet captures raw PCM with the audio clock's frame number, so each take's start is known exactly |
+| Playback while recording | Web Audio on the same AudioContext as the recorder: the background and voice tracks scheduled at a known time, the video (muted) kept in step with what is heard |
+| Watching together | The mix on Web Audio, started so that once heard it is where the host's clock says; the clock offset comes from ping round trips |
+| Subtitles | Drawn over the video from the manifest's lines, with the character's colour and picture (the export carries them as a subtitle track) |
+| Waveforms | Canvas: the original line's loudness and the take's |
 
 ## Clip packages (`.odub`)
 
 A zip that any part of the project can read:
 
-- `manifest.json`: title, characters (name, colour, still), lines (character, start and
-  end time, text), cuts, and which tracks are present.
+- `manifest.json`: title, characters (id, name, colour, still), lines (id, character,
+  start and end time, text), cuts, and whether the clip has sound and separated voices.
 - `video.mp4`: H.264 and AAC, so every browser plays it. Converted on import.
-- `background.opus`: music and effects with the original voices removed.
-- `voices/<character>.opus`: each character's original voice, for reference and scoring.
+- `audio.m4a`: the clip's sound alone.
+- `background.m4a`: music and effects with the voices removed (when separated).
+- `voices.m4a`: the voices alone (when separated), for reference and scoring.
+- `poster.jpg`: a frame for the clip list.
 - `stills/`: pictures of the characters.
-- `subtitles.vtt`: optional.
+- `subtitles.vtt`: the lines, for other players.
 
-A video with no audio track still works: the host program warns, and there is no
-background track, reference voices or scoring.
+AAC rather than Opus, because every browser (Safari too) decodes it. Opening a
+package makes the WAV files the host program works with.
+
+A video with no sound still works: the lobby says so, and there is no background,
+guide or scoring. Takes go over silence.
 
 ## How a game goes
 
-1. **Import.** The host gives the program a video. It converts the video and separates
-   the voices from the background. The host marks characters, lines and cuts in the
-   browser, or opens a ready-made `.odub`.
+1. **Import.** The host gives the program a video. It converts it, and on request
+   separates the voices from the background. The host marks characters, lines and cuts
+   in the editor (Find lines proposes a line for each stretch of speech), or opens a
+   ready-made `.odub`.
 2. **Lobby.** Friends open the link and pick names. Each picks a character, or the host
-   assigns them.
-3. **Calibrate.** Each player taps along to a beat with headphones on. This measures
-   the delay between their speakers and microphone, so their takes line up with the
-   video. Bluetooth headphones can add 150 to 300 ms; the measurement covers it.
-4. **Record.** Each player watches the clip on their own machine and records their
-   lines. Headphones are required, or the microphone picks up the clip. Players can
-   hear the original voice as a guide and retake a line. Takes go to the host program
-   as WAV.
-5. **Score (optional).** The host program compares each take with the original line.
-6. **Watch.** The host program mixes the background with every take and sends the mix
-   out. Everyone watches together in their browser.
-7. **Export.** The host program saves the finished dub as a video file.
+   casts them. Characters nobody plays keep their original voice.
+3. **Calibrate.** Each player says "ta" with eight beeps, headphones on. The median
+   delay from beep to voice is the time from sound out to microphone in, plus how the
+   player times things; takes are moved back by it. Saved in the browser.
+4. **Record.** Each player plays their lines' scenes on their own machine and records
+   over them, with a countdown into each line. A line's run-up starts at the cut that
+   opens its shot when that is close, else 2.5 seconds before. While recording, the
+   player hears the background and the other characters' original voices; their own
+   is taken out (or, without separation, turned down), unless they ask to hear it.
+   Takes go to the host program as WAV with the clip time of their first sample.
+   Headphones are needed, or the microphone hears the clip.
+5. **Score.** The host program compares each take's loudness envelope with the
+   original line's (correlation at the best shift within 0.3 s, less a little for
+   being early or late), and levels the take to the original's loudness.
+6. **Watch.** The host program mixes: the background, the original voices except under
+   recorded lines, and each take, kept from 0.35 s before its line to 0.8 s after with
+   short fades. Everyone watches together; the host plays, pauses and seeks.
+7. **Export.** The dub as a video with the lines as a subtitle track.
 
 Players never hear each other while recording. Over the internet that delay would
 throw off everyone's timing, so they record against the clip alone and hear the
@@ -86,20 +104,31 @@ result together afterwards.
 
 1. **Skeleton.** The host program serves the site over HTTPS, and the page connects
    back and checks the microphone. *Done.*
-2. **Lobby.** Players join with a name; everyone sees who is in.
-3. **One clip, one player.** Import a video (ffmpeg conversion), play it in the
-   browser, record a take with the AudioWorklet, send it to the host, play it back over
-   the video.
-4. **Calibration.** The tap test and the offset applied to takes.
-5. **Several players and characters.** The `.odub` manifest, characters, lines and
-   assignments; the mixed track; watching together in step.
-6. **Voice separation.** Demucs on ONNX Runtime at import; background and reference
-   voices in the package.
-7. **Clip editor.** Characters, stills, lines, cuts and subtitles marked in the browser.
-8. **Scoring and export.**
+2. **Lobby.** Players join with a name; everyone sees who is in. *Done.*
+3. **One clip, one player.** Import, play, record, send, play back. *Done.*
+4. **Calibration.** *Done.*
+5. **Several players and characters.** Manifest, casting, mixing, watching in step. *Done.*
+6. **Voice separation.** *Done.*
+7. **Clip editor.** *Done.*
+8. **Scoring and export.** *Done.*
+
+All tested end to end in headless Chromium on Linux, with virtual sound cards whose
+microphones hear what the browser plays (`tools/e2e/run.mjs`): takes line up with the
+clip within 10 to 20 ms, and two players watching stay within 20 to 60 ms of each
+other.
+
+## Not tried yet
+
+- Real microphones, headphones and voices; Firefox, Safari and phones; Windows and
+  macOS builds. Only Chromium on Linux has run it.
+- How calibration feels with a person instead of a loopback.
+- Long clips: everything loads a clip's sound whole, which is fine for a few minutes.
 
 ## Later
 
-- A window or tray icon for the host program (Tauri).
+- A window or tray icon for the host program (Tauri), and ffmpeg shipped with it.
 - Hosting without forwarding a port.
 - A certificate without the warning, for hosts with their own domain.
+- Hearing friends' takes of the other characters while recording, instead of the
+  original voices.
+- Separation on the GPU.

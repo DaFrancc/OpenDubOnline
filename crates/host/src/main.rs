@@ -2,17 +2,22 @@
 //! the host's included, and does the heavy work (video conversion, voice
 //! separation, scoring and mixing) on this machine.
 
+mod api;
 mod cert;
+mod game;
+mod library;
+mod media;
+mod protocol;
+mod score;
+mod separate;
 
 use std::net::SocketAddr;
+use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use axum::{
-    Router,
-    extract::ws::{Message, WebSocket, WebSocketUpgrade},
     http::{Uri, header},
     response::{Html, IntoResponse, Response},
-    routing::get,
 };
 use clap::Parser;
 use rust_embed::RustEmbed;
@@ -24,6 +29,19 @@ struct Args {
     /// Port to serve the game on. Friends join at https://YOUR-IP:PORT.
     #[arg(long, default_value_t = 7878)]
     port: u16,
+    /// Folder for clips, takes and settings. Defaults to the usual place for
+    /// program data on this system.
+    #[arg(long, env = "OPENDUB_DATA")]
+    data: Option<PathBuf>,
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(clap::Subcommand)]
+enum Command {
+    /// Split a 44.1 kHz stereo WAV into voices and background (for testing).
+    #[command(hide = true)]
+    Separate { model: PathBuf, input: PathBuf, out_dir: PathBuf },
 }
 
 /// The site, built by `npm run build` in web/.
@@ -40,15 +58,23 @@ async fn main() -> Result<()> {
         )
         .init();
     let args = Args::parse();
+    if let Some(Command::Separate { model, input, out_dir }) = args.command {
+        return separate_files(&model, &input, &out_dir);
+    }
 
-    let dirs = directories::ProjectDirs::from("com", "dafrancc", "opendub")
-        .context("find a folder for the program's data")?;
-    let cert = cert::load_or_create(&dirs.data_dir().join("tls"))?;
+    let data = match args.data {
+        Some(dir) => dir,
+        None => directories::ProjectDirs::from("com", "dafrancc", "opendub")
+            .context("find a folder for the program's data")?
+            .data_dir()
+            .to_path_buf(),
+    };
+    let cert = cert::load_or_create(&data.join("tls"))?;
     let tls = axum_server::tls_rustls::RustlsConfig::from_pem_file(&cert.cert, &cert.key)
         .await
         .context("load the certificate")?;
-
-    let app = Router::new().route("/ws", get(ws)).fallback(site);
+    let game = game::Game::new(game::Paths::new(&data)?)?;
+    let app = api::router(game).fallback(site);
 
     let addr = SocketAddr::from(([0, 0, 0, 0], args.port));
     println!("OpenDubOnline is running.");
@@ -56,6 +82,7 @@ async fn main() -> Result<()> {
     println!("  Friends: https://YOUR-PUBLIC-IP:{} (forward port {} on your router)", args.port, args.port);
     println!("Friends will see a warning that the connection is not private the first time:");
     println!("they choose Advanced, then Proceed. Press Ctrl-C to stop.");
+    println!("Clips and takes are kept in {}", data.display());
 
     let handle = axum_server::Handle::new();
     let shutdown = handle.clone();
@@ -65,9 +92,21 @@ async fn main() -> Result<()> {
     });
     axum_server::bind_rustls(addr, tls)
         .handle(handle)
-        .serve(app.into_make_service())
+        .serve(app.into_make_service_with_connect_info::<SocketAddr>())
         .await
         .with_context(|| format!("serve on port {}", args.port))
+}
+
+fn separate_files(model: &std::path::Path, input: &std::path::Path, out_dir: &std::path::Path) -> Result<()> {
+    let mix = separate::read_stereo(input)?;
+    let mut separator = separate::Separator::load(model)?;
+    let started = std::time::Instant::now();
+    let (voices, rest) = separator.separate(&mix, |p| eprint!("\r{:.0}%", p * 100.0))?;
+    eprintln!("\nseparated in {:.1}s", started.elapsed().as_secs_f32());
+    std::fs::create_dir_all(out_dir)?;
+    separate::write_stereo(&out_dir.join("voices.wav"), &voices)?;
+    separate::write_stereo(&out_dir.join("background.wav"), &rest)?;
+    Ok(())
 }
 
 /// Serves the built site. Paths that are not files get index.html, so the
@@ -88,22 +127,3 @@ async fn site(uri: Uri) -> Response {
 const NOT_BUILT: &str = "<!doctype html><title>OpenDubOnline</title>\
     <p>The site has not been built. Run <code>npm install && npm run build</code> \
     in <code>web/</code>, then build the host program again.</p>";
-
-async fn ws(upgrade: WebSocketUpgrade) -> impl IntoResponse {
-    upgrade.on_upgrade(player)
-}
-
-/// One player's connection. For now it only says hello; the game's messages
-/// come later.
-async fn player(mut socket: WebSocket) {
-    let welcome = serde_json::json!({ "type": "welcome", "version": env!("CARGO_PKG_VERSION") });
-    if socket.send(Message::Text(welcome.to_string().into())).await.is_err() {
-        return;
-    }
-    while let Some(Ok(message)) = socket.recv().await {
-        if let Message::Close(_) = message {
-            break;
-        }
-    }
-}
-
