@@ -11,6 +11,7 @@
   import type { CutPart } from '../protocol/CutPart'
   import CharacterAvatar from './CharacterAvatar.svelte'
   import Timeline from './Timeline.svelte'
+  import PictureCrop from './PictureCrop.svelte'
 
   let { clipId, close }: { clipId: string; close: () => void } = $props()
 
@@ -29,6 +30,8 @@
   let range = $state<{ start: number | null; end: number | null }>({ start: null, end: null })
   let showKeys = $state(false)
   let tab = $state<'lines' | 'characters'>('lines')
+  let big = $state(localStorage.getItem('opendub.bigTimeline') === '1')
+  $effect(() => localStorage.setItem('opendub.bigTimeline', big ? '1' : '0'))
 
   // Speech models, and the one this browser prefers.
   let models = $state<SpeechModelInfo[]>([])
@@ -240,22 +243,25 @@
   }
 
   /** Uses the current frame as a character's picture. */
-  async function captureStill(characterId: string) {
-    if (!manifest || !video) return
-    // A square from the middle of the frame.
-    const side = Math.min(video.videoWidth, video.videoHeight)
-    const canvas = document.createElement('canvas')
-    canvas.width = canvas.height = Math.min(320, side)
-    canvas.getContext('2d')!.drawImage(video, (video.videoWidth - side) / 2, (video.videoHeight - side) / 2, side, side, 0, 0, canvas.width, canvas.height)
-    const blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, 'image/jpeg', 0.85))
-    if (!blob) return
-    const response = await fetch(`/api/clips/${clipId}/stills`, { method: 'POST', headers: { 'content-type': 'image/jpeg' }, body: blob })
+  /** The character whose picture is being picked from the frame. */
+  let cropping = $state<string | null>(null)
+  const croppingCharacter = $derived(manifest?.characters.find((c) => c.id === cropping))
+
+  function pickPicture(characterId: string) {
+    if (!video || !video.videoWidth) return
+    video.pause()
+    cropping = characterId
+  }
+
+  async function savePicture(characterId: string, picture: Blob) {
+    cropping = null
+    const response = await fetch(`/api/clips/${clipId}/stills`, { method: 'POST', headers: { 'content-type': 'image/jpeg' }, body: picture })
     if (!response.ok) {
       net.showError(await response.text())
       return
     }
     const { file } = await response.json()
-    const character = manifest.characters.find((c) => c.id === characterId)
+    const character = manifest?.characters.find((c) => c.id === characterId)
     if (character) character.still = file
   }
 
@@ -703,6 +709,9 @@
         case '?':
           showKeys = !showKeys
           return true
+        case 't':
+          big = !big
+          return true
         case 'escape':
           selected = null
           words = null
@@ -749,6 +758,7 @@
         ['I O', 'Mark in / out'],
         ['X', 'Clear in / out'],
         ['+ − \\', 'Zoom in / out / fit'],
+        ['T', 'Bigger or smaller timeline'],
         ['Ctrl Z  Ctrl Y', 'Undo / redo'],
         ['Ctrl S', 'Save'],
       ],
@@ -789,7 +799,7 @@
     </div>
     {#if message}<p class="notice small">{message}</p>{/if}
 
-    <div class="editor">
+    <div class="editor" class:big>
       <section class="stack">
         <div class="video">
           <!-- svelte-ignore a11y_media_has_caption -->
@@ -805,62 +815,7 @@
           ></video>
         </div>
 
-        <div class="toolbar">
-          <span class="time" title="Playhead">{clock(now, 2)}</span>
-          <div class="group">
-            <button class="tool" onclick={() => addLine()} title="Add a line at the playhead (A)">＋ Line <kbd>A</kbd></button>
-            <button class="tool" onclick={splitAtPlayhead} title="Split the line under the playhead; its words go where they are spoken (S or Ctrl B)">
-              ✂ Split <kbd>S</kbd>
-            </button>
-            <button class="tool" disabled={!selectedLine} onclick={() => selectedLine && mergeWithNext(selectedLine)} title="Merge the selected line with the next one (M)">
-              ⇣ Merge <kbd>M</kbd>
-            </button>
-          </div>
-          <div class="group">
-            <button class="tool" onclick={addCut} title="Mark a scene cut: recording starts from the cut before a line (C)">Scene cut <kbd>C</kbd></button>
-          </div>
-          <div class="group">
-            <button class="tool" onclick={markIn} title="Mark in (I)">In <kbd>I</kbd></button>
-            <button class="tool" onclick={markOut} title="Mark out (O)">Out <kbd>O</kbd></button>
-          </div>
-        </div>
-
-        <Timeline bind:this={timeline} bind:manifest bind:selected {duration} {now} {playing} {waveform} {range} {seek} />
-
-        <div class="row under">
-          {#if range.start !== null || range.end !== null}
-          <div class="rangebar row small">
-            <b>In</b> {range.start === null ? '–' : clock(range.start, 2)}
-            <b>Out</b> {range.end === null ? '–' : clock(range.end, 2)}
-            {#if hasRange}<span class="muted">({(range.end! - range.start!).toFixed(1)} s)</span>{/if}
-            <span class="grow"></span>
-            <button class="small" disabled={!hasRange} onclick={newClipFromRange} title="Copy the part between in and out to a new clip, with its lines">
-              Extract to new clip
-            </button>
-            <button class="small" disabled={!hasRange} onclick={trimToRange} title="Keep only the part between in and out">Trim clip to in–out</button>
-            <button class="small" onclick={() => (range = { start: null, end: null })} title="Clear in and out (X)">Clear</button>
-          </div>
-          {:else}
-            <span class="muted small hint">Drag a line's bar to move it, or its ends to trim it.</span>
-          {/if}
-          <div class="row zoom">
-            <button class="tool" onclick={() => timeline?.zoomBy(1 / 1.5)} title="Zoom out (−)">−</button>
-            <button class="tool" onclick={() => timeline?.zoomFit()} title="Fit the whole clip (\)">Fit</button>
-            <button class="tool" onclick={() => timeline?.zoomBy(1.5)} title="Zoom in (+)">+</button>
-            <button class="tool" class:active={showKeys} onclick={() => (showKeys = !showKeys)} title="Keyboard shortcuts (?)">⌨ Shortcuts</button>
-          </div>
-        </div>
-
-        {#if showKeys}
-          <div class="panel keys small">
-            {#each keys as [group, list] (group)}
-              <div class="stack">
-                <b>{group}</b>
-                {#each list as [k, what] (k)}<span class="row"><kbd>{k}</kbd> {what}</span>{/each}
-              </div>
-            {/each}
-          </div>
-        {/if}
+        {#if !big}{@render editArea()}{/if}
 
         <details class="panel more">
           <summary><b>More clip tools</b> <span class="muted small">split the clip in two, scene cuts</span></summary>
@@ -898,12 +853,21 @@
         {#if tab === 'characters'}
           <div class="stack pane">
             {#each manifest.characters as ch, i (ch.id)}
-              <div class="character row">
-                <kbd title="Press {i + 1} to give the selected line to {ch.name}">{i + 1}</kbd>
-                <CharacterAvatar character={ch} {clipId} />
-                <input class="grow" bind:value={ch.name} maxlength="40" aria-label="Character name" />
-                <input type="color" bind:value={ch.color} title="Colour" />
-                <button class="small" onclick={() => captureStill(ch.id)} title="Use the frame under the playhead as {ch.name}'s picture">📷 Use frame</button>
+              <div class="character">
+                <div class="row top">
+                  <kbd title="Press {i + 1} to give the selected line to {ch.name}">{i + 1}</kbd>
+                  <button class="face" onclick={() => pickPicture(ch.id)} title="Pick {ch.name}'s picture from the paused frame">
+                    <CharacterAvatar character={ch} {clipId} />
+                  </button>
+                  <input class="grow" bind:value={ch.name} maxlength="40" aria-label="Character name" />
+                  <input type="color" bind:value={ch.color} title="Colour" />
+                  <button class="small danger" onclick={() => removeCharacter(ch.id)} title="Delete {ch.name}">✕</button>
+                </div>
+                <div class="row small tools">
+                  <span class="muted small">{manifest.lines.filter((l) => l.character === ch.id).length} lines</span>
+                  <button class="small" onclick={() => pickPicture(ch.id)} title="Pause on a good shot of {ch.name}, then pick their face from the frame">
+                    📷 Picture from frame
+                  </button>
                 {#if manifest.characters.length > 1}
                   <select
                     class="small merge"
@@ -919,12 +883,12 @@
                     {#each manifest.characters.filter((c) => c.id !== ch.id) as other (other.id)}<option value={other.id}>{other.name}</option>{/each}
                   </select>
                 {/if}
-                <button class="small danger" onclick={() => removeCharacter(ch.id)} title="Delete {ch.name}">✕</button>
+                </div>
               </div>
             {/each}
             <button onclick={addCharacter}>＋ Add a character</button>
             <p class="muted small">
-              Players pick a character in the lobby. Pause on a good shot of someone and press 📷 to make it their picture.
+              Players pick a character in the lobby. Pause on a good shot of someone and press 📷 to pick their face from the frame.
               If one person ended up as two characters, use "Merge into…" to make them one.
               Press 1–9 to give the selected line to a character.
             </p>
@@ -1087,7 +1051,91 @@
         {/if}
       </section>
     </div>
+    {#if big}
+      <div class="stack wide">
+        {@render editArea()}
+      </div>
+    {/if}
   </div>
+{/if}
+
+{#snippet editArea()}
+        <div class="toolbar">
+          <span class="time" title="Playhead">{clock(now, 2)}</span>
+          <div class="group">
+            <button class="tool" onclick={() => addLine()} title="Add a line at the playhead (A)">＋ Line <kbd>A</kbd></button>
+            <button class="tool" onclick={splitAtPlayhead} title="Split the line under the playhead; its words go where they are spoken (S or Ctrl B)">
+              ✂ Split <kbd>S</kbd>
+            </button>
+            <button class="tool" disabled={!selectedLine} onclick={() => selectedLine && mergeWithNext(selectedLine)} title="Merge the selected line with the next one (M)">
+              ⇣ Merge <kbd>M</kbd>
+            </button>
+          </div>
+          <div class="group">
+            <button class="tool" onclick={addCut} title="Mark a scene cut: recording starts from the cut before a line (C)">Scene cut <kbd>C</kbd></button>
+          </div>
+          <div class="group">
+            <button class="tool" onclick={markIn} title="Mark in (I)">In <kbd>I</kbd></button>
+            <button class="tool" onclick={markOut} title="Mark out (O)">Out <kbd>O</kbd></button>
+          </div>
+        </div>
+
+        {#if manifest}
+          <Timeline bind:this={timeline} bind:manifest bind:selected {duration} {now} {playing} {waveform} {range} {seek} lanes={big} />
+        {/if}
+
+        <div class="row under">
+          {#if range.start !== null || range.end !== null}
+          <div class="rangebar row small">
+            <b>In</b> {range.start === null ? '–' : clock(range.start, 2)}
+            <b>Out</b> {range.end === null ? '–' : clock(range.end, 2)}
+            {#if hasRange}<span class="muted">({(range.end! - range.start!).toFixed(1)} s)</span>{/if}
+            <span class="grow"></span>
+            <button class="small" disabled={!hasRange} onclick={newClipFromRange} title="Copy the part between in and out to a new clip, with its lines">
+              Extract to new clip
+            </button>
+            <button class="small" disabled={!hasRange} onclick={trimToRange} title="Keep only the part between in and out">Trim clip to in–out</button>
+            <button class="small" onclick={() => (range = { start: null, end: null })} title="Clear in and out (X)">Clear</button>
+          </div>
+          {:else}
+            <span class="muted small hint">
+              {big
+                ? "Drag a line's bar to move it, its ends to trim it, or up and down to give it to another character."
+                : "Drag a line's bar to move it, or its ends to trim it."}
+            </span>
+          {/if}
+          <div class="row zoom">
+            <button class="tool" onclick={() => timeline?.zoomBy(1 / 1.5)} title="Zoom out (−)">−</button>
+            <button class="tool" onclick={() => timeline?.zoomFit()} title="Fit the whole clip (\)">Fit</button>
+            <button class="tool" onclick={() => timeline?.zoomBy(1.5)} title="Zoom in (+)">+</button>
+            <button class="tool" class:active={big} onclick={() => (big = !big)} title="A bigger timeline across the page, with a row for each character (T)">
+              {big ? '⤡ Smaller timeline' : '⤢ Bigger timeline'}
+            </button>
+            <button class="tool" class:active={showKeys} onclick={() => (showKeys = !showKeys)} title="Keyboard shortcuts (?)">⌨ Shortcuts</button>
+          </div>
+        </div>
+
+        {#if showKeys}
+          <div class="panel keys small">
+            {#each keys as [group, list] (group)}
+              <div class="stack">
+                <b>{group}</b>
+                {#each list as [k, what] (k)}<span class="row"><kbd>{k}</kbd> {what}</span>{/each}
+              </div>
+            {/each}
+          </div>
+        {/if}
+{/snippet}
+
+{#if cropping && croppingCharacter && video}
+  {@const id = cropping}
+  <PictureCrop
+    {video}
+    name={croppingCharacter.name}
+    color={croppingCharacter.color}
+    done={(picture) => savePicture(id, picture)}
+    close={() => (cropping = null)}
+  />
 {/if}
 
 <style>
@@ -1101,6 +1149,14 @@
     .editor {
       grid-template-columns: 1fr;
     }
+  }
+  /* The big timeline: the video and lines shrink to leave it room. */
+  .editor.big .video {
+    aspect-ratio: auto;
+    height: 40vh;
+  }
+  .editor.big .side {
+    max-height: calc(40vh + 4.5rem);
   }
   .title {
     font-size: 1.1rem;
@@ -1252,10 +1308,28 @@
     cursor: pointer;
   }
   .character {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    padding: 0.5rem;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--panel-2);
+  }
+  .character .top {
     flex-wrap: nowrap;
   }
   .character input.grow {
     min-width: 4rem;
+  }
+  .character .tools {
+    padding-left: 2.2rem;
+  }
+  .face {
+    padding: 0;
+    border: none;
+    background: none;
+    border-radius: 50%;
   }
   .list {
     display: flex;

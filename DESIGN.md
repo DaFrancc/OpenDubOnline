@@ -74,6 +74,17 @@ languages. The host keeps one model loaded.
 candle's Whisper does not expose the attention, so `whisper_model.rs` is a copy of
 candle's model with that one change.
 
+Whisper writes words but cannot tell voices apart, so who is talking is a second step
+(`speakers.rs`). Each line's voice becomes a 256-number voiceprint from WeSpeaker's
+ResNet34 (trained on VoxCeleb, CC BY 4.0, 26 MB, run with ONNX Runtime on Kaldi-style
+filter banks). Lines of a second or more are grouped by average linkage on cosine
+likeness, merging while groups are at least 0.25 alike; shorter lines then join the
+group they sound most like. On the test clip one voice's lines are 0.78 alike and the
+two voices 0.17; on a real scene a calm speaker's lines were 0.4 to 0.8 alike, a
+crying one's 0.28 to 0.41, and the two speakers about 0.1. The editor can be told how
+many people talk instead, and the biggest groups keep the characters most of their
+lines already have.
+
 ### Site (`web/`, TypeScript and Svelte)
 
 | Job | How |
@@ -157,6 +168,9 @@ result together afterwards.
    cutting and joining clips. *Done.*
 10. **Friendlier interface.** Plain words and guidance for players; an editor laid
     out like a video editor, with rarer tools tucked away. *Done.*
+11. **Who is talking, and casting by hand.** Voices told apart into characters,
+    merging characters, cropped pictures, a big timeline with a lane per character,
+    and dragging players onto characters in the lobby. *Done.*
 
 All tested end to end in headless Chromium on Linux, with virtual sound cards whose
 microphones hear what the browser plays (`tools/e2e/run.mjs`): takes line up with the
@@ -171,6 +185,8 @@ other.
 - Long clips: everything loads a clip's sound whole, which is fine for a few minutes.
 - Transcribing other languages: the models are multilingual and detect the language,
   but only English has been tried.
+- Telling apart voices that sound alike, people talking over each other, and scenes
+  with many speakers: only two-person scenes have been tried.
 
 ## Later
 

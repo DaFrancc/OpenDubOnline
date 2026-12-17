@@ -154,6 +154,58 @@ try {
   check(startAfter > startBefore, `dragging a line moves it (${startBefore} → ${startAfter} s)`)
   await page.keyboard.press('Control+z')
 
+  // A character's picture, cropped from the frame.
+  await page.getByRole('button', { name: /^Characters/ }).click()
+  const people = page.locator('.editor .character')
+  const cast = await people.count()
+  await people.first().getByRole('button', { name: /Picture from frame/ }).click()
+  const square = page.locator('.square')
+  const before1 = await square.boundingBox()
+  await page.locator('.frame').hover()
+  await page.mouse.wheel(0, -400)
+  await page.waitForTimeout(200)
+  const zoomed = await square.boundingBox()
+  await page.mouse.move(zoomed.x + zoomed.width / 2, zoomed.y + zoomed.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(zoomed.x + zoomed.width / 2 + 40, zoomed.y + zoomed.height / 2 - 20, { steps: 4 })
+  await page.mouse.up()
+  const moved = await square.boundingBox()
+  check(zoomed.width < before1.width && Math.abs(moved.x - zoomed.x - 40) < 2, 'the picture square zooms and moves')
+  await shot('5-picture')
+  await page.getByRole('button', { name: 'Use this picture' }).click()
+  await people.first().locator('img.avatar').waitFor()
+  check(true, 'a character gets a picture cropped from the frame')
+
+  // Merging one character into another, then undoing it.
+  if (cast >= 2) {
+    await people.nth(1).locator('select.merge').selectOption({ index: 1 })
+    check((await people.count()) === cast - 1, 'merging two characters leaves one')
+    await page.waitForTimeout(500)
+    await page.locator('body').click({ position: { x: 5, y: 5 } })
+    await page.keyboard.press('Control+z')
+    check((await people.count()) === cast, 'undo splits them again')
+  }
+
+  // The big timeline: a lane for each character; dragging a line down a lane gives it to the next character.
+  await page.getByRole('button', { name: /^Lines/ }).click()
+  await page.getByRole('button', { name: /Bigger timeline/ }).click()
+  check((await page.locator('.lane').count()) === cast, 'the big timeline has a lane per character')
+  await shot('6-big-timeline')
+  if (cast >= 2) {
+    const first = page.locator('.bar').first()
+    const who = await lines.first().getAttribute('data-character')
+    const b = await first.boundingBox()
+    const lane = await page.locator('.lane').first().boundingBox()
+    const down = (await page.locator('.lane').nth(1).boundingBox()).y > b.y ? lane.height : -lane.height
+    await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2 + down, { steps: 5 })
+    await page.mouse.up()
+    const now = await lines.first().getAttribute('data-character')
+    check(now !== who, `dragging a line to another lane changes who says it (${who} → ${now})`)
+    await page.keyboard.press('Control+z')
+  }
+
   await page.getByRole('button', { name: 'Save', exact: true }).click()
   await page.getByRole('button', { name: 'Saved' }).waitFor()
 

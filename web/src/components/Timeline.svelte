@@ -2,6 +2,8 @@
   // The editor's timeline: the voices' waveform, lines as bars you can drag
   // (the middle moves a line, the ends resize it), cuts, the in-out range
   // and the playhead. Ctrl + wheel or the buttons zoom; it scrolls sideways.
+  // With `lanes`, each character has a row of its own, and dragging a line
+  // up or down gives it to another character.
   import { onMount } from 'svelte'
   import type { Manifest } from '../protocol/Manifest'
   import type { Line } from '../protocol/Line'
@@ -16,6 +18,7 @@
     selected = $bindable(),
     range,
     seek,
+    lanes = false,
   }: {
     manifest: Manifest
     duration: number
@@ -25,10 +28,21 @@
     selected: string | null
     range: { start: number | null; end: number | null }
     seek: (t: number) => void
+    lanes?: boolean
   } = $props()
+
+  // Heights, in pixels.
+  const HEADER = 19
+  const WAVE = 56
+  const LANE = 40
+  const height = $derived(lanes ? HEADER + WAVE + LANE * Math.max(1, manifest.characters.length) + 6 : 104)
+  const laneOf = (line: Line) => Math.max(0, manifest.characters.findIndex((c) => c.id === line.character))
+  const barTop = (line: Line) => (lanes ? HEADER + WAVE + laneOf(line) * LANE + 3 : 42)
+  const barHeight = $derived(lanes ? LANE - 6 : 38)
 
   const WAVE_RATE = 100
   let scroller = $state<HTMLDivElement>()
+  let inner = $state<HTMLDivElement>()
   let canvas = $state<HTMLCanvasElement>()
   let viewWidth = $state(800)
   let scrollLeft = $state(0)
@@ -66,6 +80,7 @@
   $effect(() => {
     if (!canvas) return
     const dpr = devicePixelRatio || 1
+    void height
     const h = canvas.clientHeight
     canvas.width = viewWidth * dpr
     canvas.height = h * dpr
@@ -122,6 +137,11 @@
       const shift = Math.min(Math.max(dt, -start), duration - end)
       line.start = round(start + shift)
       line.end = round(end + shift)
+      if (lanes && inner) {
+        const lane = Math.floor((e.clientY - inner.getBoundingClientRect().top - HEADER - WAVE) / LANE)
+        const character = manifest.characters[lane]
+        if (character) line.character = character.id
+      }
     } else if (mode === 'start') {
       line.start = round(Math.min(Math.max(0, start + dt), end - 0.1))
     } else {
@@ -154,8 +174,19 @@
 <div class="wrap">
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
   <div class="scroller" bind:this={scroller} onscroll={() => (scrollLeft = scroller!.scrollLeft)} onwheel={wheel} onclick={click}>
-    <div class="inner" style:width="{width}px">
-      <canvas bind:this={canvas} style:left="{scrollLeft}px" style:width="{viewWidth}px"></canvas>
+    <div class="inner" bind:this={inner} style:width="{width}px" style:height="{height}px">
+      {#if lanes}
+        {#each manifest.characters as ch, i (ch.id)}
+          <div class="lane" class:odd={i % 2 === 1} style:top="{HEADER + WAVE + i * LANE}px" style:height="{LANE}px"></div>
+        {/each}
+      {/if}
+      <canvas
+        bind:this={canvas}
+        style:left="{scrollLeft}px"
+        style:width="{viewWidth}px"
+        style:top="{HEADER}px"
+        style:height="{(lanes ? WAVE : height - HEADER) - 1}px"
+      ></canvas>
       {#each ticks as t (t)}
         <div class="tick" style:left="{x(t)}px"><span>{clock(t, tickStep < 1 ? 1 : 0)}</span></div>
       {/each}
@@ -173,6 +204,8 @@
           class="bar"
           class:selected={selected === line.id}
           style:left="{x(line.start)}px"
+          style:top="{barTop(line)}px"
+          style:height="{barHeight}px"
           style:width="{Math.max(4, x(line.end - line.start))}px"
           style:--color={ch?.color ?? '#888'}
           title="{ch?.name ?? ''}: {line.text}"
@@ -184,6 +217,11 @@
           <span>{line.text}</span>
         </div>
       {/each}
+      {#if lanes}
+        {#each manifest.characters as ch, i (ch.id)}
+          <span class="label" style:left="{scrollLeft + 4}px" style:top="{HEADER + WAVE + i * LANE + 2}px" style:--color={ch.color}>{ch.name}</span>
+        {/each}
+      {/if}
       <div class="playhead" style:left="{x(now)}px"></div>
     </div>
   </div>
@@ -203,13 +241,31 @@
   }
   .inner {
     position: relative;
-    height: 6.5rem;
     min-width: 100%;
   }
   canvas {
     position: absolute;
-    top: 1.2rem;
-    height: calc(100% - 1.2rem);
+    pointer-events: none;
+  }
+  .lane {
+    position: absolute;
+    left: 0;
+    right: 0;
+    border-top: 1px solid rgba(255, 255, 255, 0.06);
+    pointer-events: none;
+  }
+  .lane.odd {
+    background: rgba(255, 255, 255, 0.025);
+  }
+  .label {
+    position: absolute;
+    z-index: 3;
+    font-size: 0.7rem;
+    font-weight: 600;
+    padding: 0 0.4rem;
+    border-radius: 4px;
+    background: rgb(21 19 27 / 0.75);
+    color: var(--color);
     pointer-events: none;
   }
   .tick {
@@ -228,8 +284,6 @@
   }
   .bar {
     position: absolute;
-    top: 2.6rem;
-    height: 2.4rem;
     border-radius: 4px;
     background: color-mix(in srgb, var(--color) 55%, transparent);
     border: 1px solid var(--color);
@@ -267,7 +321,7 @@
   }
   .cut {
     position: absolute;
-    top: 1.2rem;
+    top: 19px;
     bottom: 0;
     width: 2px;
     background: var(--accent-2);

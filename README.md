@@ -18,16 +18,19 @@ Windows and macOS are all untried.
   time), so takes replace only the voices.
 - Transcribe a clip: the lines are written out for you, split into sentences, with
   grunts and other wordless sounds as "(sound)" lines. Uses OpenAI's Whisper, in a
-  size you choose (150 MB to 3 GB, downloaded the first time it is used).
-- Edit a clip: characters with pictures from the video, lines with text and times,
-  cuts between shots. Lines can be dragged on a waveform timeline, split at a word
+  size you choose (150 MB to 3 GB, downloaded the first time it is used). It also works
+  out who is talking and gives each voice its own character (WeSpeaker's voiceprints,
+  26 MB); "Merge into…" joins two characters that turn out to be one person.
+- Edit a clip: characters with pictures cropped from the video, lines with text and
+  times, cuts between shots. Lines can be dragged on a waveform timeline (or a bigger
+  one across the page, with a row per character to drag lines between), split at a word
   (the program finds when each word is spoken), merged, and given to characters with
   the number keys; there is undo, and shortcuts like other video editors (J K L,
   I/O, S or Ctrl B to split, ↑ ↓ between lines; press ? in the editor for the list).
 - Cut a clip: trim it, split it in two, or copy a part into a new clip; join clips
   into one. Lines, cuts and characters come along.
 - Players join with a name, do a ten-second sound check so their voice lines up, and
-  pick characters.
+  pick characters; the host can drag players onto characters.
 - Record lines against the clip with a countdown, hear them back, retake, and see how
   well each matches the original.
 - Watch the result together, in step, with subtitles, and download it as a video.
@@ -117,6 +120,7 @@ hears in a 16 kHz mono WAV, with each word's time.
 | `crates/host/src/separate.rs` | Voice separation (MDX-Net on ONNX Runtime) |
 | `crates/host/src/score.rs` | Scoring takes, levelling them, finding speech |
 | `crates/host/src/transcribe.rs` | Speech to text and word times (Whisper on candle) |
+| `crates/host/src/speakers.rs` | Who is talking: voiceprints and grouping lines by voice |
 | `crates/host/src/whisper_model.rs` | Whisper's network, from candle, keeping its attention |
 | `crates/host/src/library.rs` | Clips on disk and `.odub` packages |
 | `web/` | The site every player uses (TypeScript, Svelte, Vite) |

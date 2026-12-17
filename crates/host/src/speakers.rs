@@ -201,9 +201,9 @@ pub fn cluster(prints: &[Vec<f32>], reliable: &[bool], threshold: f32, count: Op
             of[i] = g;
         }
     }
-    for i in 0..n {
-        if of[i] == usize::MAX {
-            of[i] = (0..groups.len())
+    for (i, group) in of.iter_mut().enumerate() {
+        if *group == usize::MAX {
+            *group = (0..groups.len())
                 .max_by(|&a, &b| alike(&[i], &groups[a]).total_cmp(&alike(&[i], &groups[b])))
                 .unwrap_or(0);
         }

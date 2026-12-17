@@ -148,7 +148,8 @@ try {
   const video = hostPage.locator('.editor video')
   for (const [i, at] of [[0, 3], [1, 6.5]]) {
     await video.evaluate((v, t) => new Promise((r) => { v.onseeked = r; v.currentTime = t }), at)
-    await characters.nth(i).getByRole('button', { name: /Use frame/ }).click()
+    await characters.nth(i).getByRole('button', { name: /Picture from frame/ }).click()
+    await hostPage.getByRole('button', { name: 'Use this picture' }).click()
     await hostPage.waitForTimeout(500)
   }
   // Give each line its character and text, from what the clip really says.
@@ -172,10 +173,10 @@ try {
   // Casting.
   await hostPage.getByRole('button', { name: 'Play this clip' }).click()
   await friendPage.getByRole('heading', { name: 'Characters' }).waitFor()
-  await hostPage.locator('.character select').first().selectOption({ label: 'Hosty' })
-  await friendPage.locator('.character', { hasText: 'Alice' }).getByText('Hosty').waitFor()
+  await hostPage.locator('.chip', { hasText: 'Hosty' }).dragTo(hostPage.locator('.character', { hasText: 'Alice' }))
+  await friendPage.locator('.character', { hasText: 'Alice' }).locator('.cast', { hasText: 'Hosty' }).waitFor()
   await friendPage.locator('.character', { hasText: 'Bob' }).getByRole('button', { name: "I'll voice this" }).click()
-  await friendPage.locator('.character', { hasText: 'Bob' }).getByText('you').waitFor()
+  await friendPage.locator('.character', { hasText: 'Bob' }).locator('.cast', { hasText: 'Robin' }).waitFor()
   await shot(friendPage, '3-lobby-friend')
   await hostPage.getByRole('button', { name: 'Start recording' }).click()
   await friendPage.getByRole('heading', { name: 'Your lines' }).waitFor()

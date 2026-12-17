@@ -66,7 +66,7 @@
     <div class="notice bad">{net.state.notice}</div>
   {/if}
 
-  <main>
+  <main class:wide={editing && net.host}>
     {#if !net.state || !player}
       <p class="muted">Connecting to the host…</p>
     {:else if editing && net.host}
@@ -112,6 +112,9 @@
     max-width: 72rem;
     margin: 0 auto;
     padding: 1.2rem;
+  }
+  main.wide {
+    max-width: 110rem;
   }
   .notice {
     text-align: center;

@@ -13,6 +13,24 @@
   const mine = $derived(Object.entries(game.cast).filter(([, p]) => p === net.me).length)
   const calibrated = $derived(game.players.find((p) => p.id === net.me)?.latency_ms != null)
 
+  // Casting by dragging a player onto a character, or by clicking a player
+  // and then a character (for touch screens).
+  let holding = $state<string | null>(null)
+  let over = $state<string | null>(null)
+  const canMove = (player: string) => net.host || player === net.me
+
+  function assign(character: string, player: string | null) {
+    net.send({ type: 'cast', character, player })
+    holding = null
+  }
+
+  function drop(e: DragEvent, character: string) {
+    e.preventDefault()
+    over = null
+    const player = e.dataTransfer?.getData('text/plain')
+    if (player && game.players.some((p) => p.id === player)) assign(character, player)
+  }
+
   function lineCount(character: string) {
     return manifest?.lines.filter((l) => l.character === character).length ?? 0
   }
@@ -32,7 +50,23 @@
         <div class="row spread">
           <span class="row">
             <span class="dot" class:on={player.connected}></span>
-            <b>{player.name}</b>
+            {#if canMove(player.id) && manifest?.characters.length}
+              <button
+                class="chip"
+                class:held={holding === player.id}
+                draggable="true"
+                title="Drag onto a character, or click and then click a character"
+                ondragstart={(e) => {
+                  e.dataTransfer?.setData('text/plain', player.id)
+                  holding = null
+                }}
+                onclick={() => (holding = holding === player.id ? null : player.id)}
+              >
+                ⠿ {player.name}
+              </button>
+            {:else}
+              <b>{player.name}</b>
+            {/if}
             {#if player.host}<span class="badge">host</span>{/if}
             {#if player.id === net.me}<span class="badge">you</span>{/if}
           </span>
@@ -81,31 +115,66 @@
           {/if}
           {#each manifest.characters as character (character.id)}
             {@const cast = game.cast[character.id]}
-            <div class="row spread character" class:mine={cast === net.me}>
+            {@const castable = net.host || !cast || cast === net.me}
+            <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+            <div
+              class="row spread character"
+              class:mine={cast === net.me}
+              class:target={(holding || over === character.id) && castable}
+              class:over={over === character.id}
+              ondragover={(e) => {
+                if (!castable) return
+                e.preventDefault()
+                over = character.id
+              }}
+              ondragleave={() => over === character.id && (over = null)}
+              ondrop={(e) => drop(e, character.id)}
+              onclick={() => holding && castable && assign(character.id, holding)}
+            >
               <span class="row">
                 <CharacterAvatar {character} clipId={clip.id} />
                 <span>
                   <b>{character.name}</b><br />
-                  <span class="muted small">{lineCount(character.id)} lines · {cast === net.me ? 'you' : cast ? playerName(cast) : 'original voice'}</span>
+                  <span class="muted small">{lineCount(character.id)} lines{cast ? '' : ' · original voice'}</span>
                 </span>
               </span>
-              {#if net.host}
-                <select
-                  value={cast ?? ''}
-                  onchange={(e) =>
-                    net.send({ type: 'cast', character: character.id, player: (e.currentTarget as HTMLSelectElement).value || null })}
+              {#if cast && (net.host || cast === net.me)}
+                <span class="row">
+                  <span class="cast">{playerName(cast)}</span>
+                  <button
+                    class="small"
+                    title="Back to the original voice"
+                    onclick={(e) => {
+                      e.stopPropagation()
+                      assign(character.id, null)
+                    }}>{cast === net.me && !net.host ? 'Let someone else' : '✕'}</button
+                  >
+                </span>
+              {:else if cast}
+                <span class="cast">{playerName(cast)}</span>
+              {:else if net.host}
+                <span class="drop muted small">Drop a player here</span>
+              {:else}
+                <button
+                  class="small primary"
+                  onclick={(e) => {
+                    e.stopPropagation()
+                    assign(character.id, net.me)
+                  }}>I'll voice this</button
                 >
-                  <option value="">Original voice</option>
-                  {#each game.players as p (p.id)}<option value={p.id}>{p.name}</option>{/each}
-                </select>
-              {:else if cast === net.me}
-                <button class="small" onclick={() => net.send({ type: 'cast', character: character.id, player: null })}>Let someone else</button>
-              {:else if !cast}
-                <button class="small primary" onclick={() => net.send({ type: 'cast', character: character.id, player: net.me })}>I'll voice this</button>
               {/if}
             </div>
           {/each}
-          <p class="muted small">Characters nobody plays keep their original voice.</p>
+          <p class="muted small">
+            {#if holding}
+              <b>Now click the character {playerName(holding)} should voice.</b>
+            {:else if net.host}
+              Drag players onto the characters they'll voice (or click a player, then a character). Characters nobody plays keep their
+              original voice.
+            {:else}
+              Characters nobody plays keep their original voice.
+            {/if}
+          </p>
         {:else if manifest}
           <p class="muted">This clip has no characters yet.{net.host ? ' Open "Edit clip" to add its lines and characters.' : ''}</p>
         {/if}
@@ -166,6 +235,42 @@
   .character {
     padding: 0.4rem 0.5rem;
     border-radius: 8px;
+  }
+  .character {
+    border: 1px dashed transparent;
+    transition: background 0.1s;
+  }
+  .character.target {
+    border-color: var(--line);
+    cursor: pointer;
+  }
+  .character.over,
+  .character.target:hover {
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 10%, transparent);
+  }
+  .chip {
+    font-size: 0.9rem;
+    padding: 0.15em 0.7em 0.15em 0.5em;
+    border-radius: 999px;
+    cursor: grab;
+  }
+  .chip.held {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #1b0d12;
+  }
+  .cast {
+    font-weight: 600;
+    padding: 0.15em 0.7em;
+    border-radius: 999px;
+    background: var(--panel-2);
+    border: 1px solid var(--line);
+  }
+  .drop {
+    padding: 0.2em 0.7em;
+    border: 1px dashed var(--line);
+    border-radius: 999px;
   }
   .character.mine {
     background: color-mix(in srgb, var(--accent) 12%, transparent);
