@@ -65,6 +65,11 @@ try {
   // Transcribing: separates the voices first, then writes the lines.
   await page.getByRole('button', { name: /Transcribe/ }).waitFor()
   await shot('0-empty')
+  // With known lines, tell it how many people talk, as a host would.
+  if (linesFile) {
+    const people = new Set(JSON.parse(fs.readFileSync(linesFile, 'utf8')).lines.map((l) => l.character)).size
+    await page.locator('select[title^="How many people"]').selectOption(String(people))
+  }
   await page.getByText(/^Speech model/).click()
   await page.locator('select[title="Speech model"]').selectOption(speechModel)
   const started = Date.now()

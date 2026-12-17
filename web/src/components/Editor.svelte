@@ -441,7 +441,7 @@
       } else if (manifest.characters.length <= 1 && manifest.lines.length > 1) {
         // Nobody has set up characters yet: guess them from the voices.
         busy = 'Listening for who is talking'
-        const found = await guessSpeakers(null)
+        const found = await guessSpeakers(voiceCount || null)
         say(`${done}, and heard ${found} voice${found === 1 ? '' : 's'}. Name the characters, and check who says each line.`)
       } else {
         say(`${done}. Check who says each one.`)
@@ -903,6 +903,7 @@
                     It listens to the clip, adds a line for each sentence and works out who says it. Grunts and other sounds become "(sound)" lines.
                     {#if !summary?.separated}Voices are isolated first, which makes it far more accurate.{/if}
                   </p>
+                  <label class="row small">How many people talk? {@render peopleCount()}</label>
                   <button class="primary big" disabled={!!busy || working} onclick={transcribe}>✨ Transcribe</button>
                   <p class="small muted">Or play the clip and press <kbd>A</kbd> wherever someone speaks.</p>
                 </div>
@@ -919,10 +920,7 @@
                   <button class="small" disabled={!!busy || working} onclick={whoIsTalking} title="Listen to every line's voice, and give the lines of each voice to one character">
                     👥 Who's talking?
                   </button>
-                  <select class="small" bind:value={voiceCount} title="How many people talk in this clip">
-                    <option value={0}>Work out how many</option>
-                    {#each [1, 2, 3, 4, 5, 6, 7, 8] as n (n)}<option value={n}>{n} {n === 1 ? 'person' : 'people'}</option>{/each}
-                  </select>
+                  {@render peopleCount()}
                 </div>
               {/if}
               <details class="small">
@@ -1058,6 +1056,13 @@
     {/if}
   </div>
 {/if}
+
+{#snippet peopleCount()}
+  <select class="small" bind:value={voiceCount} title="How many people talk in this clip: lines are split into that many characters">
+    <option value={0}>Work out how many</option>
+    {#each [1, 2, 3, 4, 5, 6, 7, 8] as n (n)}<option value={n}>{n} {n === 1 ? 'person' : 'people'}</option>{/each}
+  </select>
+{/snippet}
 
 {#snippet editArea()}
         <div class="toolbar">
