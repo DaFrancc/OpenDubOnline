@@ -233,6 +233,16 @@ pub struct Segment {
     pub end: f64,
 }
 
+/// Lines to sort by voice, for POST /api/clips/{id}/speakers: `count` is how
+/// many people speak, if known. The answer is a voice number for each span,
+/// counted from 0 in order of first appearance.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SpeakersRequest {
+    pub spans: Vec<Segment>,
+    pub count: Option<u32>,
+}
+
 /// Text the speech model heard, from POST /api/clips/{id}/transcribe. `line`
 /// is the line it belongs to, for lines that were sent without text; new
 /// lines have none.

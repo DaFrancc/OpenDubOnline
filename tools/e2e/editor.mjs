@@ -84,6 +84,19 @@ try {
     const real = truth.flatMap((l) => words(l.text))
     const hit = real.filter((w) => heard.has(w)).length / real.length
     check(hit >= 0.85, `the transcript has the clip's words (${Math.round(hit * 100)}%)`)
+    // Who is talking: lines by one person get one character, and different people different ones.
+    const said = await lines.evaluateAll((els) => els.map((e) => ({ start: Number(e.dataset.start), who: e.dataset.character })))
+    const byPerson = new Map()
+    for (const l of said) {
+      const real = truth.find((t) => l.start >= t.start - 0.5 && l.start <= t.end)
+      if (real) byPerson.set(real.character, new Set([...(byPerson.get(real.character) ?? []), l.who]))
+    }
+    const given = [...byPerson.values()]
+    console.log('  voices:', [...byPerson.entries()].map(([k, v]) => `${k} → ${[...v].join('/')}`).join(', '))
+    check(
+      given.every((v) => v.size === 1) && new Set(given.map((v) => [...v][0])).size === given.length,
+      'each person\'s lines go to their own character',
+    )
   }
   await shot('1-transcribed')
 

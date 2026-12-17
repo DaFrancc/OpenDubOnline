@@ -10,6 +10,7 @@ mod media;
 mod protocol;
 mod score;
 mod separate;
+mod speakers;
 mod transcribe;
 mod whisper_model;
 
@@ -47,6 +48,9 @@ enum Command {
     /// Print the speech in a 16 kHz mono WAV as text (for testing).
     #[command(hide = true)]
     Transcribe { model_dir: PathBuf, input: PathBuf },
+    /// Group spans of a 16 kHz mono WAV by voice, "start-end,..." (for testing).
+    #[command(hide = true)]
+    Speakers { model: PathBuf, input: PathBuf, spans: String },
 }
 
 /// The site, built by `npm run build` in web/.
@@ -65,6 +69,31 @@ async fn main() -> Result<()> {
     let args = Args::parse();
     if let Some(Command::Separate { model, input, out_dir }) = args.command {
         return separate_files(&model, &input, &out_dir);
+    }
+    if let Some(Command::Speakers { model, input, spans }) = args.command {
+        let audio = score::Audio::read(&input)?;
+        let spans: Vec<(f64, f64)> = spans
+            .split(',')
+            .filter_map(|s| s.split_once('-'))
+            .map(|(a, b)| Ok((a.trim().parse()?, b.trim().parse()?)))
+            .collect::<Result<_, std::num::ParseFloatError>>()?;
+        let mut voices = speakers::Voiceprints::load(&model)?;
+        let started = std::time::Instant::now();
+        let mut prints = Vec::new();
+        for &(a, b) in &spans {
+            let (a, b) = ((a * 16000.0) as usize, ((b * 16000.0) as usize).min(audio.samples.len()));
+            prints.push(voices.voiceprint(&audio.samples[a.min(b)..b])?);
+        }
+        let groups = voices.group(&audio.samples, &spans, None)?;
+        for (i, (&(a, b), g)) in spans.iter().zip(&groups).enumerate() {
+            let row: Vec<String> = prints
+                .iter()
+                .map(|p| format!("{:5.2}", p.iter().zip(&prints[i]).map(|(x, y)| x * y).sum::<f32>()))
+                .collect();
+            println!("{a:6.2}-{b:6.2}  voice {g}  {}", row.join(" "));
+        }
+        eprintln!("took {:.1} s", started.elapsed().as_secs_f64());
+        return Ok(());
     }
     if let Some(Command::Transcribe { model_dir, input }) = args.command {
         let audio = score::Audio::read(&input)?;

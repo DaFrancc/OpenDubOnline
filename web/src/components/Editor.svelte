@@ -216,6 +216,24 @@
     manifest.characters = manifest.characters.filter((c) => c.id !== id)
   }
 
+  /** Gives all of one character's lines to another, and removes the first: for one person heard as two. */
+  function mergeCharacter(from: string, into: string) {
+    if (!manifest || from === into) return
+    const source = manifest.characters.find((c) => c.id === from)
+    const target = manifest.characters.find((c) => c.id === into)
+    if (!source || !target) return
+    let moved = 0
+    for (const l of manifest.lines) {
+      if (l.character === from) {
+        l.character = into
+        moved++
+      }
+    }
+    target.still ??= source.still
+    manifest.characters = manifest.characters.filter((c) => c.id !== from)
+    say(`${source.name}'s ${moved} line${moved === 1 ? '' : 's'} now belong to ${target.name}. Undo (Ctrl Z) splits them again.`)
+  }
+
   /** The character new lines get: the selected line's, or the first. */
   function defaultCharacter(): string {
     return (selectedLine?.character ?? manifest!.characters[0]?.id) || addCharacter()!
@@ -410,14 +428,65 @@
         addLine(h.start, h.end, h.text)
         added++
       }
-      say(
-        filled + added === 0
-          ? 'No new speech found'
-          : `Added ${added} line${added === 1 ? '' : 's'}${filled ? ` and filled in ${filled}` : ''}. Check who says each one.`,
-      )
+      const done = `Added ${added} line${added === 1 ? '' : 's'}${filled ? ` and filled in ${filled}` : ''}`
       loadModels()
+      if (filled + added === 0) {
+        say('No new speech found')
+      } else if (manifest.characters.length <= 1 && manifest.lines.length > 1) {
+        // Nobody has set up characters yet: guess them from the voices.
+        busy = 'Listening for who is talking'
+        const found = await guessSpeakers(null)
+        say(`${done}, and heard ${found} voice${found === 1 ? '' : 's'}. Name the characters, and check who says each line.`)
+      } else {
+        say(`${done}. Check who says each one.`)
+      }
     } catch (e) {
       net.showError(`Transcribing failed: ${(e as Error).message}`)
+    } finally {
+      busy = null
+    }
+  }
+
+  // Who is talking: lines grouped by voice, each group given a character.
+  let voiceCount = $state(0)
+
+  /** Gives each line the character whose voice it is. Returns how many voices there were. */
+  async function guessSpeakers(count: number | null): Promise<number> {
+    if (!manifest || manifest.lines.length === 0) return 0
+    const lines = sorted
+    try {
+      const response = await fetch(`/api/clips/${clipId}/speakers`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ spans: lines.map((l) => ({ start: l.start, end: l.end })), count }),
+      })
+      if (!response.ok) throw new Error(await response.text())
+      const voices: number[] = await response.json()
+      const groups = new Map<number, Line[]>()
+      lines.forEach((l, i) => groups.set(voices[i], [...(groups.get(voices[i]) ?? []), l]))
+      // The biggest groups choose first: each keeps the character most of its
+      // lines already have, if no bigger group took it; others get a new one.
+      const claimed = new Set<string>()
+      for (const group of [...groups.values()].sort((a, b) => b.length - a.length)) {
+        const tally = new Map<string, number>()
+        for (const l of group) if (!claimed.has(l.character)) tally.set(l.character, (tally.get(l.character) ?? 0) + 1)
+        const kept = [...tally.entries()].sort((a, b) => b[1] - a[1])[0]?.[0]
+        const character = kept && manifest.characters.some((c) => c.id === kept) ? kept : addCharacter()!
+        claimed.add(character)
+        for (const l of group) l.character = character
+      }
+      return groups.size
+    } catch (e) {
+      net.showError(`Telling the voices apart failed: ${(e as Error).message}`)
+      return 0
+    }
+  }
+
+  async function whoIsTalking() {
+    busy = 'Listening for who is talking'
+    try {
+      const found = await guessSpeakers(voiceCount || null)
+      if (found) say(`Heard ${found} voice${found === 1 ? '' : 's'}: each has its own character now. Undo (Ctrl Z) puts the lines back.`)
     } finally {
       busy = null
     }
@@ -835,12 +904,28 @@
                 <input class="grow" bind:value={ch.name} maxlength="40" aria-label="Character name" />
                 <input type="color" bind:value={ch.color} title="Colour" />
                 <button class="small" onclick={() => captureStill(ch.id)} title="Use the frame under the playhead as {ch.name}'s picture">📷 Use frame</button>
+                {#if manifest.characters.length > 1}
+                  <select
+                    class="small merge"
+                    value=""
+                    title="Same person as another character? Give all {ch.name}'s lines to them"
+                    onchange={(e) => {
+                      const into = (e.currentTarget as HTMLSelectElement).value
+                      ;(e.currentTarget as HTMLSelectElement).value = ''
+                      if (into) mergeCharacter(ch.id, into)
+                    }}
+                  >
+                    <option value="">Merge into…</option>
+                    {#each manifest.characters.filter((c) => c.id !== ch.id) as other (other.id)}<option value={other.id}>{other.name}</option>{/each}
+                  </select>
+                {/if}
                 <button class="small danger" onclick={() => removeCharacter(ch.id)} title="Delete {ch.name}">✕</button>
               </div>
             {/each}
             <button onclick={addCharacter}>＋ Add a character</button>
             <p class="muted small">
               Players pick a character in the lobby. Pause on a good shot of someone and press 📷 to make it their picture.
+              If one person ended up as two characters, use "Merge into…" to make them one.
               Press 1–9 to give the selected line to a character.
             </p>
           </div>
@@ -851,7 +936,7 @@
                 <div class="start stack">
                   <h3>Let the computer write the lines</h3>
                   <p class="small muted">
-                    It listens to the clip and adds a line for each sentence, with its words. Grunts and other sounds become "(sound)" lines.
+                    It listens to the clip, adds a line for each sentence and works out who says it. Grunts and other sounds become "(sound)" lines.
                     {#if !summary?.separated}Voices are isolated first, which makes it far more accurate.{/if}
                   </p>
                   <button class="primary big" disabled={!!busy || working} onclick={transcribe}>✨ Transcribe</button>
@@ -865,6 +950,15 @@
                   <button class="small" disabled={!!busy || working} onclick={findLines} title="Add an empty line for each stretch of speech not covered yet">
                     Only find where people speak
                   </button>
+                </div>
+                <div class="row">
+                  <button class="small" disabled={!!busy || working} onclick={whoIsTalking} title="Listen to every line's voice, and give the lines of each voice to one character">
+                    👥 Who's talking?
+                  </button>
+                  <select class="small" bind:value={voiceCount} title="How many people talk in this clip">
+                    <option value={0}>Work out how many</option>
+                    {#each [1, 2, 3, 4, 5, 6, 7, 8] as n (n)}<option value={n}>{n} {n === 1 ? 'person' : 'people'}</option>{/each}
+                  </select>
                 </div>
               {/if}
               <details class="small">
@@ -902,6 +996,7 @@
                   data-line={line.id}
                   data-text={line.text}
                   data-start={line.start}
+                  data-character={ch?.name}
                   onclick={() => !open && goTo(line)}
                 >
                   {#if !open}
@@ -1206,6 +1301,13 @@
   .preview.empty {
     color: var(--muted);
     font-style: italic;
+  }
+  select.merge {
+    width: 7.5rem;
+  }
+  select.small {
+    font-size: 0.85rem;
+    padding: 0.2em 0.4em;
   }
   .chips {
     display: flex;

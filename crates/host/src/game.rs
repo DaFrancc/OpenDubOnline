@@ -88,6 +88,8 @@ pub struct Game {
     heavy: tokio::sync::Mutex<()>,
     /// The speech model last used, by id: one is kept loaded.
     speech: Mutex<Option<(String, crate::transcribe::Transcriber)>>,
+    /// The speaker model, once loaded.
+    voiceprints: Mutex<Option<crate::speakers::Voiceprints>>,
     /// One export at a time.
     exporting: tokio::sync::Mutex<()>,
 }
@@ -140,6 +142,7 @@ impl Game {
             state_tx,
             heavy: tokio::sync::Mutex::new(()),
             speech: Mutex::new(None),
+            voiceprints: Mutex::new(None),
             exporting: tokio::sync::Mutex::new(()),
         }))
     }
@@ -843,6 +846,52 @@ impl Game {
             Ok(())
         })
         .await?
+    }
+
+    /// Sorts lines by who speaks them: a voice number for each span.
+    pub async fn speakers(self: &Arc<Self>, clip: &str, request: crate::protocol::SpeakersRequest) -> Result<Vec<u32>> {
+        let manifest = self.manifest(clip).ok_or_else(|| anyhow!("there is no such clip"))?;
+        if !manifest.has_audio {
+            bail!("this clip has no sound");
+        }
+        if request.spans.len() > 2000 || request.count.is_some_and(|c| c == 0 || c > 50) {
+            bail!("too many lines or voices");
+        }
+        if request.spans.is_empty() {
+            return Ok(Vec::new());
+        }
+        if self.busy(clip) {
+            bail!("this clip is busy");
+        }
+        let _turn = self.heavy.lock().await;
+        let (_, speech) = self.speech_audio(clip, &manifest).await?;
+        let (game, id) = (self.clone(), clip.to_string());
+        let result = tokio::task::spawn_blocking(move || -> Result<Vec<u32>> {
+            let mut loaded = game.voiceprints.lock().unwrap();
+            if loaded.is_none() {
+                let path = game.paths.models.join(crate::speakers::MODEL_FILE);
+                if !path.exists() {
+                    library::ensure_speaker_model(&path, |p| {
+                        game.set_status(
+                            &id,
+                            ClipStatus::Working { task: "Downloading the speaker model".into(), progress: p },
+                        );
+                    })?;
+                }
+                *loaded = Some(crate::speakers::Voiceprints::load(&path)?);
+            }
+            game.set_status(&id, ClipStatus::Working { task: "Listening for who is talking".into(), progress: 0.5 });
+            let audio = Audio::read(&speech)?;
+            let spans: Vec<(f64, f64)> = request.spans.iter().map(|s| (s.start, s.end)).collect();
+            let voices = loaded.as_mut().unwrap().group(&audio.samples, &spans, request.count.map(|c| c as usize))?;
+            Ok(voices.into_iter().map(|v| v as u32).collect())
+        })
+        .await?;
+        self.set_status(clip, ClipStatus::Ready);
+        if let Err(e) = &result {
+            tracing::warn!("clip {clip}: telling the voices apart failed: {e:#}");
+        }
+        result
     }
 
     /// The speech models, and which are downloaded.

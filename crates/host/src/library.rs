@@ -106,6 +106,10 @@ pub fn ensure_model(path: &Path, progress: impl FnMut(f32)) -> Result<()> {
 }
 
 /// Downloads a speech model's files, if they are not there yet.
+pub fn ensure_speaker_model(path: &Path, progress: impl FnMut(f32)) -> Result<()> {
+    download(crate::speakers::MODEL_URL, crate::speakers::MODEL_SHA256, path, progress)
+}
+
 pub fn ensure_speech_model(
     model: &crate::transcribe::SpeechModel,
     models: &Path,

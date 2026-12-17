@@ -51,6 +51,7 @@ pub fn router(game: Arc<Game>) -> Router {
         .route("/api/clips/{id}/transcribe", post(transcribe))
         .route("/api/clips/{id}/words", post(word_times))
         .route("/api/speech-models", get(speech_models))
+        .route("/api/clips/{id}/speakers", post(speakers))
         .route("/api/clips/{id}/cut", post(cut_clip))
         .route("/api/takes/{line}", post(upload_take).layer(DefaultBodyLimit::max(64 << 20)))
         .route("/api/compare/{line}", get(compare))
@@ -303,6 +304,17 @@ async fn word_times(
         .await
         .map_err(|e| bad(format!("{e:#}")))?;
     Ok(Json(words).into_response())
+}
+
+async fn speakers(
+    State(game): State<Arc<Game>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Path(id): Path<String>,
+    Json(request): Json<crate::protocol::SpeakersRequest>,
+) -> Result<Response, Error> {
+    require_host(&addr)?;
+    let voices = game.speakers(&id, request).await.map_err(|e| bad(format!("{e:#}")))?;
+    Ok(Json(voices).into_response())
 }
 
 async fn speech_models(State(game): State<Arc<Game>>) -> Response {

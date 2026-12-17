@@ -30,8 +30,17 @@ pub const MODEL_URL: &str =
 pub const MODEL_SHA256: &str = "ce74ef3b6a6024ce44211a07be9cf8bc6d87728cc852a68ab34eb8e58cde9c8b";
 pub const MODEL_FILE: &str = "Kim_Vocal_2.onnx";
 
+/// ONNX Runtime allows one environment a process: every model shares it.
+pub fn onnx() -> Result<&'static ort::environment::Environment> {
+    static ENVIRONMENT: std::sync::OnceLock<ort::environment::Environment> = std::sync::OnceLock::new();
+    if let Some(environment) = ENVIRONMENT.get() {
+        return Ok(environment);
+    }
+    let environment = ort::init().build().context("start ONNX Runtime")?;
+    Ok(ENVIRONMENT.get_or_init(|| environment))
+}
+
 pub struct Separator {
-    _environment: ort::environment::Environment,
     session: Session,
     window: Vec<f32>,
     forward: Arc<dyn Fft<f32>>,
@@ -44,8 +53,7 @@ pub type Stereo = [Vec<f32>; 2];
 impl Separator {
     pub fn load(model: &Path) -> Result<Self> {
         let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
-        let environment = ort::init().build().context("start ONNX Runtime")?;
-        let session = Session::builder(&environment)
+        let session = Session::builder(crate::separate::onnx()?)
             .context("start ONNX Runtime")?
             .with_intra_threads(threads)
             .map_err(|e| anyhow::anyhow!("set up ONNX Runtime: {e}"))?
@@ -54,13 +62,7 @@ impl Separator {
         // A periodic Hann window, as torch.hann_window makes by default.
         let window = hann();
         let mut planner = FftPlanner::new();
-        Ok(Self {
-            _environment: environment,
-            session,
-            window,
-            forward: planner.plan_fft_forward(N_FFT),
-            inverse: planner.plan_fft_inverse(N_FFT),
-        })
+        Ok(Self { session, window, forward: planner.plan_fft_forward(N_FFT), inverse: planner.plan_fft_inverse(N_FFT) })
     }
 
     /// Splits `mix` (44.1 kHz stereo) into (voices, everything else).
