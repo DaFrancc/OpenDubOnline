@@ -10,10 +10,19 @@
   const manifest = $derived(net.manifest)
   const ready = $derived(clip?.status.state === 'ready' && (manifest?.lines.length ?? 0) > 0)
 
+  const mine = $derived(Object.entries(game.cast).filter(([, p]) => p === net.me).length)
+  const calibrated = $derived(game.players.find((p) => p.id === net.me)?.latency_ms != null)
+
   function lineCount(character: string) {
     return manifest?.lines.filter((l) => l.character === character).length ?? 0
   }
 </script>
+
+<ol class="steps">
+  <li class="on"><b>1</b> Pick a character</li>
+  <li><b>2</b> Record your lines</li>
+  <li><b>3</b> Watch the dub together</li>
+</ol>
 
 <div class="lobby" class:solo={!net.host}>
   <section class="stack">
@@ -29,9 +38,9 @@
           </span>
           <span class="row">
             {#if player.latency_ms != null}
-              <span class="badge good">calibrated · {Math.round(player.latency_ms)} ms</span>
+              <span class="badge good" title="Their voice will line up with the video">✓ sound checked</span>
             {:else}
-              <span class="badge warn">not calibrated</span>
+              <span class="badge warn" title="They haven't done the sound check yet">no sound check</span>
             {/if}
             {#if net.host && !player.connected}
               <button class="small" onclick={() => net.send({ type: 'remove_player', player: player.id })}>Remove</button>
@@ -39,20 +48,26 @@
           </span>
         </div>
       {/each}
-      {#if !game.players.find((p) => p.id === net.me)?.latency_ms}
-        <button onclick={calibrate}>Calibrate your microphone</button>
+      {#if !calibrated}
+        <div class="tip stack">
+          <span><b>🎧 Do a quick sound check</b> so your voice lines up with the video. It takes ten seconds.</span>
+          <button class="primary" onclick={calibrate}>Do the sound check</button>
+        </div>
+      {/if}
+      {#if net.host}
+        <p class="muted small">Friends join by opening the same address you did.</p>
       {/if}
     </div>
 
     <div class="panel stack">
       {#if !clip}
         <h2>No clip yet</h2>
-        <p class="muted">{net.host ? 'Choose or import a clip below.' : 'Waiting for the host to choose a clip.'}</p>
+        <p class="muted">{net.host ? 'Import a video, or press "Play this clip" on one of your clips.' : 'Waiting for the host to choose a clip.'}</p>
       {:else}
         <div class="row spread">
           <h2>{clip.title}</h2>
           {#if net.host}
-            <button class="small" onclick={() => edit(clip.id)}>Edit</button>
+            <button class="small" onclick={() => edit(clip.id)}>Edit clip</button>
           {/if}
         </div>
         <img class="poster" src={clipFile(clip.id, 'poster.jpg', clip.revision)} alt="" />
@@ -61,14 +76,17 @@
         {/if}
         {#if manifest && manifest.characters.length > 0}
           <h3>Characters</h3>
+          {#if !net.host && mine === 0}
+            <p class="small">Pick who you want to voice. You can play more than one.</p>
+          {/if}
           {#each manifest.characters as character (character.id)}
             {@const cast = game.cast[character.id]}
-            <div class="row spread character">
+            <div class="row spread character" class:mine={cast === net.me}>
               <span class="row">
                 <CharacterAvatar {character} clipId={clip.id} />
                 <span>
                   <b>{character.name}</b><br />
-                  <span class="muted small">{lineCount(character.id)} lines · {cast ? playerName(cast) : 'nobody yet'}</span>
+                  <span class="muted small">{lineCount(character.id)} lines · {cast === net.me ? 'you' : cast ? playerName(cast) : 'original voice'}</span>
                 </span>
               </span>
               {#if net.host}
@@ -77,24 +95,29 @@
                   onchange={(e) =>
                     net.send({ type: 'cast', character: character.id, player: (e.currentTarget as HTMLSelectElement).value || null })}
                 >
-                  <option value="">Nobody (keep the original)</option>
+                  <option value="">Original voice</option>
                   {#each game.players as p (p.id)}<option value={p.id}>{p.name}</option>{/each}
                 </select>
               {:else if cast === net.me}
-                <button class="small" onclick={() => net.send({ type: 'cast', character: character.id, player: null })}>Give up</button>
+                <button class="small" onclick={() => net.send({ type: 'cast', character: character.id, player: null })}>Let someone else</button>
               {:else if !cast}
-                <button class="small primary" onclick={() => net.send({ type: 'cast', character: character.id, player: net.me })}>Play</button>
+                <button class="small primary" onclick={() => net.send({ type: 'cast', character: character.id, player: net.me })}>I'll voice this</button>
               {/if}
             </div>
           {/each}
           <p class="muted small">Characters nobody plays keep their original voice.</p>
         {:else if manifest}
-          <p class="muted">This clip has no characters yet.{net.host ? ' Add them in the editor.' : ''}</p>
+          <p class="muted">This clip has no characters yet.{net.host ? ' Open "Edit clip" to add its lines and characters.' : ''}</p>
         {/if}
         {#if net.host}
           <button class="primary big" disabled={!ready} onclick={() => net.send({ type: 'start_recording' })}>Start recording</button>
+          {#if !ready && clip.status.state === 'ready'}
+            <p class="muted small">Add some lines in the editor first.</p>
+          {:else if ready}
+            <p class="muted small">Everyone records their lines at the same time, each on their own device.</p>
+          {/if}
         {:else}
-          <p class="muted">Waiting for the host to start.</p>
+          <p class="muted">The host starts recording when everyone has picked.</p>
         {/if}
       {/if}
     </div>
@@ -141,6 +164,45 @@
     background: #000;
   }
   .character {
-    padding: 0.3rem 0;
+    padding: 0.4rem 0.5rem;
+    border-radius: 8px;
+  }
+  .character.mine {
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+  }
+  .tip {
+    padding: 0.7rem;
+    border: 1px solid var(--accent-2);
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--accent-2) 8%, var(--bg));
+    gap: 0.5rem;
+  }
+  .steps {
+    list-style: none;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem 1.5rem;
+    justify-content: center;
+    padding: 0;
+    margin: 0 0 1.2rem;
+    color: var(--muted);
+  }
+  .steps b {
+    display: inline-grid;
+    place-items: center;
+    width: 1.5rem;
+    height: 1.5rem;
+    margin-right: 0.3rem;
+    border-radius: 50%;
+    background: var(--panel-2);
+    font-size: 0.8rem;
+  }
+  .steps .on {
+    color: var(--text);
+    font-weight: 600;
+  }
+  .steps .on b {
+    background: var(--accent);
+    color: #1b0d12;
   }
 </style>

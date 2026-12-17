@@ -41,6 +41,11 @@
   const x = (t: number) => t * pps
   const round = (t: number) => Math.round(t * 100) / 100
 
+  /** Shows the whole clip. */
+  export function zoomFit() {
+    zoom = 0
+  }
+
   export function zoomBy(factor: number, at = now) {
     const before = x(at) - scrollLeft
     zoom = Math.min(400, Math.max(fit, pps * factor))

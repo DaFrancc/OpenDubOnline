@@ -84,6 +84,13 @@ candle's model with that one change.
 | Subtitles | Drawn over the video from the manifest's lines, with the character's colour and picture (the export carries them as a subtitle track) |
 | Waveforms | Canvas: the original line's loudness and the take's |
 
+Two audiences. Players are laypeople: their screens (join, lobby, recording, watching)
+use plain words, show one clear next step, and turn numbers into words ("Spot on!"
+rather than 87%, "Sound check" rather than a delay in milliseconds). The host, who
+edits clips, can be assumed to know a video editor, so the editor works like one:
+viewer, toolbar, waveform timeline, a list of lines where only the selected one opens,
+in and out points, and the usual shortcuts (J K L, I O, S or Ctrl B, ↑ ↓).
+
 ## Clip packages (`.odub`)
 
 A zip that any part of the project can read:
@@ -148,6 +155,8 @@ result together afterwards.
 9. **Transcription and better editing.** Transcribing with a choice of model, word
    times, splitting lines at a word, a waveform timeline with dragging, undo, keys,
    cutting and joining clips. *Done.*
+10. **Friendlier interface.** Plain words and guidance for players; an editor laid
+    out like a video editor, with rarer tools tucked away. *Done.*
 
 All tested end to end in headless Chromium on Linux, with virtual sound cards whose
 microphones hear what the browser plays (`tools/e2e/run.mjs`): takes line up with the

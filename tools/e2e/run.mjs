@@ -95,12 +95,15 @@ async function join(page, url, name) {
   await page.getByRole('heading', { name: 'Players' }).waitFor()
 }
 
+/** Opens a line in the editor's list, unless it is open already. */
+const openLine = async (line) => (await line.evaluate((e) => e.classList.contains('selected'))) || line.click({ position: { x: 20, y: 12 } })
+
 async function calibrate(page) {
-  await page.getByRole('button', { name: 'Calibrate' }).first().click()
+  await page.getByRole('button', { name: /Sound check/ }).first().click()
   await page.getByRole('button', { name: 'Start' }).click()
-  await page.getByText(/Your delay is|beeps were answered|uneven|did not start/).waitFor({ timeout: 30000 })
+  await page.getByText(/All set|only heard you|uneven|did not start/).waitFor({ timeout: 30000 })
   const text = await page.locator('.modal').innerText()
-  const ms = Number(text.match(/Your delay is (\d+) ms/)?.[1] ?? NaN)
+  const ms = Number(text.match(/Your delay: (\d+) ms/)?.[1] ?? NaN)
   await page.getByRole('button', { name: /Done|Close/ }).click()
   return ms
 }
@@ -122,41 +125,44 @@ try {
 
   // Importing.
   await hostPage.locator('input[type=file][accept^="video"]').setInputFiles(path.join(clipDir, 'test-clip.mp4'))
-  await hostPage.getByRole('button', { name: 'Choose' }).waitFor({ timeout: 60000 })
+  await hostPage.getByRole('button', { name: 'Play this clip' }).waitFor({ timeout: 60000 })
   await shot(hostPage, '1-lobby-after-import')
   check(true, 'the host imports a video')
 
   // Editing: separate voices, find the lines, name the characters.
   await hostPage.getByRole('button', { name: 'Edit' }).first().click()
-  await hostPage.getByRole('button', { name: 'Separate voices' }).click()
-  await hostPage.getByText('voices separated').waitFor({ timeout: 240000 })
+  await hostPage.getByRole('button', { name: 'Isolate voices' }).click()
+  await hostPage.getByText('Voices isolated').waitFor({ timeout: 240000 })
+  await hostPage.getByText(/^Speech model/).click()
   await hostPage.getByRole('button', { name: 'Only find where people speak' }).click()
   await hostPage.locator('.line').first().waitFor()
   const found = await hostPage.locator('.line').count()
   check(found >= 4 && found <= 6, `finding lines finds the speech (${found} lines; the clip has 4, one with a pause)`)
   // A second character, then names.
+  await hostPage.getByRole('button', { name: /^Characters/ }).click()
   await hostPage.getByRole('button', { name: 'Add a character' }).click()
-  const names = hostPage.locator('.panel input.grow')
-  await names.nth(0).fill('Alice')
-  await names.nth(1).fill('Bob')
+  const characters = hostPage.locator('.editor .character')
+  await characters.nth(0).locator('input.grow').fill('Alice')
+  await characters.nth(1).locator('input.grow').fill('Bob')
+  // Pictures of the characters from the video.
+  const video = hostPage.locator('.editor video')
+  for (const [i, at] of [[0, 3], [1, 6.5]]) {
+    await video.evaluate((v, t) => new Promise((r) => { v.onseeked = r; v.currentTime = t }), at)
+    await characters.nth(i).getByRole('button', { name: /Use frame/ }).click()
+    await hostPage.waitForTimeout(500)
+  }
   // Give each line its character and text, from what the clip really says.
+  await hostPage.getByRole('button', { name: /^Lines/ }).click()
   const lines = hostPage.locator('.line')
   for (let i = 0; i < (await lines.count()); i++) {
     const line = lines.nth(i)
-    const start = Number(await line.locator('input[type=number]').first().inputValue())
+    await openLine(line)
+    const start = Number(await line.getAttribute('data-start'))
     const real = truth.lines.reduce((best, l) => (Math.abs(l.start - start) < Math.abs(best.start - start) || (start >= l.start && start <= l.end) ? l : best))
-    await line.locator('select').selectOption({ label: real.character === 'alice' ? 'Alice' : 'Bob' })
+    await line.getByRole('button', { name: real.character === 'alice' ? 'Alice' : 'Bob', exact: true }).click()
     await line.locator('textarea').fill(real.text)
   }
-  // Pictures of the characters from the video.
-  const video = hostPage.locator('.editor video')
-  for (const [name, at] of [['Alice', 3], ['Bob', 6.5]]) {
-    await video.evaluate((v, t) => new Promise((r) => { v.onseeked = r; v.currentTime = t }), at)
-    await hostPage.locator('.row.small select').selectOption({ label: name })
-    await hostPage.getByRole('button', { name: 'Take picture' }).click()
-    await hostPage.waitForTimeout(500)
-  }
-  await hostPage.getByRole('button', { name: 'Mark a cut', exact: true }).click()
+  await hostPage.getByRole('button', { name: /Scene cut/ }).click()
   await shot(hostPage, '2-editor')
   await hostPage.getByRole('button', { name: 'Save', exact: true }).click()
   await hostPage.getByRole('button', { name: 'Saved' }).waitFor()
@@ -164,12 +170,12 @@ try {
   check(true, 'the host edits the clip')
 
   // Casting.
-  await hostPage.getByRole('button', { name: 'Choose' }).click()
+  await hostPage.getByRole('button', { name: 'Play this clip' }).click()
   await friendPage.getByRole('heading', { name: 'Characters' }).waitFor()
   await hostPage.locator('.character select').first().selectOption({ label: 'Hosty' })
   await friendPage.locator('.character', { hasText: 'Alice' }).getByText('Hosty').waitFor()
-  await friendPage.locator('.character', { hasText: 'Bob' }).getByRole('button', { name: 'Play', exact: true }).click()
-  await friendPage.locator('.character', { hasText: 'Bob' }).getByText('Robin').waitFor()
+  await friendPage.locator('.character', { hasText: 'Bob' }).getByRole('button', { name: "I'll voice this" }).click()
+  await friendPage.locator('.character', { hasText: 'Bob' }).getByText('you').waitFor()
   await shot(friendPage, '3-lobby-friend')
   await hostPage.getByRole('button', { name: 'Start recording' }).click()
   await friendPage.getByRole('heading', { name: 'Your lines' }).waitFor()
@@ -178,7 +184,7 @@ try {
   // Round 1: each player's microphone hears the original line (the guide is
   // on), so the takes must line up with the original exactly.
   async function recordAll(page, { guide, perform }) {
-    const box = page.getByLabel('Hear the original line while recording')
+    const box = page.getByLabel('Hear the original voice while I record')
     if ((await box.isChecked()) !== guide) await box.click()
     const takes = page.locator('.take')
     const count = await takes.count()
@@ -186,7 +192,7 @@ try {
       const take = takes.nth(i)
       const text = (await take.locator('.text').innerText()).trim()
       const index = truth.lines.findIndex((l) => l.text === text)
-      await take.getByRole('button', { name: /Record|Retake/ }).click()
+      await take.getByRole('button', { name: /Record|Try again/ }).click()
       if (perform) {
         // Speak (play the performer's voice) when the line's cue comes up.
         await page.locator('.count', { hasText: 'Now' }).waitFor({ timeout: 15000 })
@@ -200,7 +206,7 @@ try {
         }, `/__performer/${index}.wav`)
       }
       await page.locator('.rec').waitFor({ state: 'detached', timeout: 30000 })
-      await take.locator('.badge', { hasText: /match/ }).waitFor({ timeout: 15000 }).catch(() => {})
+      await take.locator('.badge', { hasText: /Spot on|Great timing|Close|Off the beat/ }).waitFor({ timeout: 15000 }).catch(() => {})
     }
     return count
   }
@@ -271,7 +277,7 @@ try {
   await hostPage.locator('input[type=file][accept^=".odub"]').setInputFiles(pkgFile)
   await hostPage.waitForFunction(() => document.querySelectorAll('.clip').length === 2 && !document.querySelector('.clip .progress'), null, { timeout: 60000 })
   const second = hostPage.locator('.clip').nth(1)
-  check((await hostPage.locator('.clip', { hasText: 'voices separated' }).count()) === 2, 'an .odub package opens with its separated voices')
+  check((await hostPage.locator('.clip', { hasText: 'voices isolated' }).count()) === 2, 'an .odub package opens with its separated voices')
   void second
   await shot(hostPage, '7-lobby-two-clips')
 } catch (error) {

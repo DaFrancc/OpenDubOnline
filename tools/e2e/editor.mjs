@@ -50,23 +50,31 @@ page.on('pageerror', (e) => console.log('[page error]', e.message))
 page.on('console', (m) => m.type() === 'error' && console.log('[console]', m.text()))
 const shot = (name) => page.screenshot({ path: path.join(outDir, `${name}.png`) })
 const lines = page.locator('.line')
+/** Opens a line in the editor's list, unless it is open already. */
+const openLine = async (line) => (await line.evaluate((e) => e.classList.contains('selected'))) || line.click({ position: { x: 20, y: 12 } })
+
 
 try {
   await page.goto(`https://localhost:${PORT}`)
   await page.getByPlaceholder('Your name').fill('Editor')
   await page.getByRole('button', { name: 'Join' }).click()
   await page.locator('input[type=file][accept^="video"]').setInputFiles(videoFile)
-  await page.getByRole('button', { name: 'Choose' }).waitFor({ timeout: 120000 })
+  await page.getByRole('button', { name: 'Play this clip' }).waitFor({ timeout: 120000 })
   await page.getByRole('button', { name: 'Edit' }).first().click()
 
   // Transcribing: separates the voices first, then writes the lines.
+  await page.getByRole('button', { name: /Transcribe/ }).waitFor()
+  await shot('0-empty')
+  await page.getByText(/^Speech model/).click()
   await page.locator('select[title="Speech model"]').selectOption(speechModel)
   const started = Date.now()
   await page.getByRole('button', { name: 'Transcribe' }).click()
   await page.locator('.notice').filter({ hasText: /Added|No new speech/ }).waitFor({ timeout: 20 * 60000 })
   const count = await lines.count()
   console.log(`transcribed in ${((Date.now() - started) / 1000).toFixed(0)} s: ${count} lines`)
-  const texts = await lines.locator('textarea').evaluateAll((els) => els.map((e) => e.value))
+  const textOf = (l) => l.getAttribute('data-text')
+  const startOf = async (l) => Number(await l.getAttribute('data-start'))
+  const texts = await lines.evaluateAll((els) => els.map((e) => e.dataset.text))
   for (const t of texts) console.log(`  ${t}`)
   check(count > 0, 'transcribing adds lines')
   if (linesFile) {
@@ -82,14 +90,15 @@ try {
   // Splitting a line at a word.
   let target = -1
   for (let i = 0; i < count; i++) {
-    if ((await lines.nth(i).locator('textarea').inputValue()).split(/\s+/).length >= 4) {
+    if ((await textOf(lines.nth(i))).split(/\s+/).length >= 4) {
       target = i
       break
     }
   }
   check(target >= 0, 'a line has four words or more')
   const line = lines.nth(target)
-  const before = await line.locator('textarea').inputValue()
+  const before = await textOf(line)
+  await openLine(line)
   await line.getByRole('button', { name: 'Split at a word' }).click()
   await line.locator('.words').waitFor({ timeout: 120000 })
   await shot('2-words')
@@ -98,10 +107,10 @@ try {
   await splitter.click()
   check((await lines.count()) === count + 1, 'splitting at a word makes two lines')
   const second = lines.nth(target + 1)
-  const secondStart = Number(await second.locator('input[type=number]').first().inputValue())
+  const secondStart = await startOf(second)
   check(Math.abs(secondStart - at) < 0.02, `the new line starts where its first word is spoken (${secondStart} s)`)
-  const firstText = await lines.nth(target).locator('textarea').inputValue()
-  const secondText = await second.locator('textarea').inputValue()
+  const firstText = await textOf(lines.nth(target))
+  const secondText = await textOf(second)
   console.log(`  split: "${firstText}" | "${secondText}"`)
   check(firstText.split(/\s+/).length === 2 && `${firstText} ${secondText}`.split(/\s+/).length === before.split(/\s+/).length, 'the text is split at that word')
   await shot('3-split')
@@ -115,19 +124,20 @@ try {
   check((await lines.count()) === count + 1, 'redo splits again')
 
   // Merging it back.
+  await openLine(lines.nth(target))
   await lines.nth(target).getByRole('button', { name: 'Merge ↓' }).click()
   check((await lines.count()) === count, 'merging joins the two lines')
-  check((await lines.nth(target).locator('textarea').inputValue()).split(/\s+/).length === before.split(/\s+/).length, 'merged text has every word')
+  check((await textOf(lines.nth(target))).split(/\s+/).length === before.split(/\s+/).length, 'merged text has every word')
 
   // Dragging a line on the timeline.
   const bar = page.locator('.bar').first()
-  const startBefore = Number(await lines.first().locator('input[type=number]').first().inputValue())
+  const startBefore = await startOf(lines.first())
   const box = await bar.boundingBox()
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
   await page.mouse.down()
   await page.mouse.move(box.x + box.width / 2 + 40, box.y + box.height / 2, { steps: 5 })
   await page.mouse.up()
-  const startAfter = Number(await lines.first().locator('input[type=number]').first().inputValue())
+  const startAfter = await startOf(lines.first())
   check(startAfter > startBefore, `dragging a line moves it (${startBefore} → ${startAfter} s)`)
   await page.keyboard.press('Control+z')
 
@@ -145,10 +155,10 @@ try {
   await seekTo(duration * 0.6)
   await page.keyboard.press('o')
   await shot('4-range')
-  await page.getByRole('button', { name: 'New clip from in–out' }).click()
+  await page.getByRole('button', { name: 'Extract to new clip' }).click()
   await page.locator('.notice').filter({ hasText: 'new clip' }).waitFor()
   await page.getByRole('button', { name: '← Back' }).click()
-  await page.getByRole('button', { name: 'Choose' }).nth(1).waitFor({ timeout: 120000 })
+  await page.getByRole('button', { name: 'Play this clip' }).nth(1).waitFor({ timeout: 120000 })
   check(true, 'a new clip is cut from in to out')
 
   // Joining the two clips.
@@ -157,7 +167,7 @@ try {
   await picks.nth(1).click()
   await picks.nth(0).click()
   await page.getByRole('button', { name: /^Join 2 clips/ }).click()
-  await page.getByRole('button', { name: 'Choose' }).nth(2).waitFor({ timeout: 240000 })
+  await page.getByRole('button', { name: 'Play this clip' }).nth(2).waitFor({ timeout: 240000 })
   const clips = await page.locator('.clip').allInnerTexts()
   console.log(clips.map((c) => c.split('\n').slice(0, 2).join(' ')).join('\n'))
   check(clips.length === 3 && clips.some((c) => c.includes(' + ')), 'two clips join into a third')

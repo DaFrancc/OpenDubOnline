@@ -14,7 +14,7 @@ it on real hardware yet: real microphones and headphones, Firefox, Safari, phone
 Windows and macOS are all untried.
 
 - Import any video ffmpeg reads; it is converted for every browser.
-- Separate the voices from the music and effects (downloads a 64 MB model the first
+- Isolate the voices from the music and effects (downloads a 64 MB model the first
   time), so takes replace only the voices.
 - Transcribe a clip: the lines are written out for you, split into sentences, with
   grunts and other wordless sounds as "(sound)" lines. Uses OpenAI's Whisper, in a
@@ -22,14 +22,17 @@ Windows and macOS are all untried.
 - Edit a clip: characters with pictures from the video, lines with text and times,
   cuts between shots. Lines can be dragged on a waveform timeline, split at a word
   (the program finds when each word is spoken), merged, and given to characters with
-  the number keys; there is undo, and keys for most things.
+  the number keys; there is undo, and shortcuts like other video editors (J K L,
+  I/O, S or Ctrl B to split, ↑ ↓ between lines; press ? in the editor for the list).
 - Cut a clip: trim it, split it in two, or copy a part into a new clip; join clips
   into one. Lines, cuts and characters come along.
-- Players join with a name, calibrate their microphone delay, and pick characters.
+- Players join with a name, do a ten-second sound check so their voice lines up, and
+  pick characters.
 - Record lines against the clip with a countdown, hear them back, retake, and see how
   well each matches the original.
 - Watch the result together, in step, with subtitles, and download it as a video.
-- Save and open clips as `.odub` packages.
+- Export clips to share as `.odub` files, and open shared ones (drop them on the clip
+  list, like videos).
 
 ## Run it
 
@@ -56,13 +59,13 @@ clips, cast characters, and start and stop each round.
 
 ## How a game goes
 
-1. **Import** a video in the lobby (Clips, then Import video), then **Edit** it:
-   press **Transcribe** to have the lines written out (this separates the voices
-   from the music first), name the characters and give each line to one (select a
-   line, press 1, 2, 3…), take their pictures from the video, and fix any words.
-   Save.
-2. **Choose** the clip. Players pick a character each (or the host casts them), and
-   press **Calibrate** in the corner with their headphones on.
+1. **Import** a video in the lobby (Import video, or drop it on Your clips), then
+   **Edit** it: press **Transcribe** to have the lines written out (this isolates the
+   voices first), name the characters and give each line to one (select a line, then
+   click a name or press 1, 2, 3…), take their pictures from the video (📷 Use frame),
+   and fix any words. Save.
+2. **Play this clip.** Players pick a character each (or the host casts them), and do
+   the **Sound check** with their headphones on.
 3. **Start recording.** Everyone records their own lines. Characters nobody plays
    keep their original voice.
 4. **Finish and watch.** The host plays the dub for everyone, and anyone can download

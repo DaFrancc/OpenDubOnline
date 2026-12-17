@@ -20,3 +20,11 @@ const palette = ['#e0569b', '#3f8fe0', '#4fd18b', '#ffb547', '#a77bff', '#ff7a45
 export function nextColor(used: string[]): string {
   return palette.find((c) => !used.includes(c)) ?? palette[used.length % palette.length]
 }
+
+/** A friendly word for a take's timing match, out of 100. */
+export function scoreLabel(score: number): { text: string; tone: 'good' | 'warn' | 'bad' } {
+  if (score >= 85) return { text: 'Spot on!', tone: 'good' }
+  if (score >= 70) return { text: 'Great timing', tone: 'good' }
+  if (score >= 50) return { text: 'Close', tone: 'warn' }
+  return { text: 'Off the beat', tone: 'bad' }
+}

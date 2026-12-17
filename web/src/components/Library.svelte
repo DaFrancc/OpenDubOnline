@@ -35,6 +35,22 @@
     packageInput.value = ''
   }
 
+  /** A file dropped on the list: a shared clip or a video. */
+  let dragging = $state(false)
+  function drop(e: DragEvent) {
+    e.preventDefault()
+    dragging = false
+    const file = e.dataTransfer?.files[0]
+    if (!file || uploading) return
+    if (file.name.toLowerCase().endsWith('.odub')) upload('/api/packages', file)
+    else upload('/api/clips', file, { 'x-file-name': encodeURIComponent(file.name) })
+  }
+
+  function details(clip: { characters: number; lines: number; separated: boolean }) {
+    const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
+    return [plural(clip.characters, 'character'), plural(clip.lines, 'line'), clip.separated ? 'voices isolated' : ''].filter(Boolean).join(' · ')
+  }
+
   // Joining: clips picked in order, then joined into a new clip.
   let joining = $state(false)
   let picked = $state<string[]>([])
@@ -64,12 +80,24 @@
   }
 </script>
 
-<div class="panel stack">
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div
+  class="panel stack"
+  class:dragging
+  ondragover={(e) => {
+    e.preventDefault()
+    dragging = true
+  }}
+  ondragleave={() => (dragging = false)}
+  ondrop={drop}
+>
   <div class="row spread">
-    <h2>Clips</h2>
+    <h2>Your clips</h2>
     <div class="row">
       <button class="primary" onclick={() => videoInput.click()}>Import video</button>
-      <button onclick={() => packageInput.click()}>Open .odub</button>
+      <button onclick={() => packageInput.click()} title="Open a clip someone exported from OpenDubOnline (an .odub file), with its lines and characters">
+        Open a shared clip
+      </button>
       {#if net.state!.clips.length > 1}
         <button class:active={joining} onclick={() => ((joining = !joining), (picked = []))}>Join clips</button>
       {/if}
@@ -77,7 +105,7 @@
   </div>
   {#if joining}
     <div class="panel-2 stack join">
-      <p class="small">Pick the clips in the order they should play. Their lines, cuts and characters come along; characters with the same name become one.</p>
+      <p class="small">Click the clips in the order they should play. Their lines, scene cuts and characters come along; characters with the same name become one.</p>
       <div class="row">
         <input class="grow" placeholder="Title (optional)" maxlength="100" bind:value={joinTitle} />
         <button class="primary" disabled={picked.length < 2} onclick={join}>Join {picked.length || ''} clips</button>
@@ -96,7 +124,12 @@
   {/if}
 
   {#if net.state!.clips.length === 0 && !uploading}
-    <p class="muted">Import a video to start. Any format ffmpeg reads works; it is converted for every browser.</p>
+    <button class="dropzone" onclick={() => videoInput.click()}>
+      <b>Drop a video here</b>
+      <span class="muted small">or click to pick one. Any common format works: MP4, MKV, MOV, WebM…</span>
+    </button>
+  {:else}
+    <p class="muted small">Tip: drop a video or a shared clip anywhere here to import it.</p>
   {/if}
 
   {#each net.state!.clips as clip (clip.id)}
@@ -117,12 +150,10 @@
           <b>{clip.title}</b>
           <span class="muted small">{clock(clip.duration, 0)}</span>
         </div>
-        <div class="row">
+        <span class="muted small">
+          {details(clip)}
           {#if !clip.has_audio && clip.status.state === 'ready'}<span class="badge warn">no sound</span>{/if}
-          {#if clip.separated}<span class="badge good">voices separated</span>{/if}
-          <span class="badge">{clip.characters} characters</span>
-          <span class="badge">{clip.lines} lines</span>
-        </div>
+        </span>
         {#if clip.status.state === 'working'}
           <div>
             <span class="small muted">{clip.status.task}…</span>
@@ -134,18 +165,24 @@
         {:else}
           <div class="row">
             {#if chosen}
-              <span class="badge good">chosen</span>
+              <span class="badge good">✓ Playing this</span>
             {:else}
-              <button class="small primary" onclick={() => net.send({ type: 'select_clip', clip: clip.id })}>Choose</button>
+              <button class="small primary" onclick={() => net.send({ type: 'select_clip', clip: clip.id })}>Play this clip</button>
             {/if}
             <button class="small" onclick={() => edit(clip.id)}>Edit</button>
-            {#if clip.has_audio && !clip.separated}
-              <button class="small" onclick={() => net.send({ type: 'separate', clip: clip.id })} title="Split the voices from the music and effects">
-                Separate voices
-              </button>
-            {/if}
-            <a class="button small" href="/api/clips/{clip.id}/package" download>Save .odub</a>
-            <button class="small danger" onclick={() => remove(clip.id, clip.title)}>Delete</button>
+            <details class="menu">
+              <summary class="button small" title="More">⋯</summary>
+              <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+              <div class="menu-items panel" onclick={(e) => ((e.currentTarget.closest('details') as HTMLDetailsElement).open = false)}>
+                {#if clip.has_audio && !clip.separated}
+                  <button class="small" onclick={() => net.send({ type: 'separate', clip: clip.id })} title="Pull the voices away from the music and effects">
+                    Isolate voices
+                  </button>
+                {/if}
+                <a class="button small" href="/api/clips/{clip.id}/package" download title="Save the clip with its lines and characters, to share or keep">Export to share</a>
+                <button class="small danger" onclick={() => remove(clip.id, clip.title)}>Delete</button>
+              </div>
+            </details>
           </div>
         {/if}
       </div>
@@ -198,6 +235,39 @@
   }
   button.active {
     border-color: var(--accent);
+  }
+  .dragging {
+    outline: 2px dashed var(--accent);
+    outline-offset: -6px;
+  }
+  .dropzone {
+    flex-direction: column;
+    padding: 2.5rem 1rem;
+    border: 2px dashed var(--line);
+    background: none;
+    white-space: normal;
+    text-align: center;
+  }
+  .menu {
+    position: relative;
+  }
+  .menu summary {
+    list-style: none;
+  }
+  .menu summary::-webkit-details-marker {
+    display: none;
+  }
+  .menu-items {
+    position: absolute;
+    right: 0;
+    top: calc(100% + 0.3rem);
+    z-index: 5;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.3rem;
+    padding: 0.4rem;
+    min-width: 10rem;
   }
   .info {
     flex: 1;

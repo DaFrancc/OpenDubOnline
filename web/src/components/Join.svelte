@@ -19,13 +19,13 @@
 <div class="join">
   <form class="panel stack" onsubmit={join}>
     <h1>OpenDub<span>Online</span></h1>
-    <p class="muted">Dub over clips with your friends. Pick a name to join the game.</p>
+    <p class="muted">Voice the characters in a clip with your friends, then watch it back together.</p>
     {#if !window.isSecureContext}
       <p class="badge bad">This page is not on HTTPS, so your browser will not let you record.</p>
     {/if}
     <input placeholder="Your name" maxlength="24" bind:value={name} bind:this={input} />
     <button class="primary big" disabled={!name.trim()}>Join</button>
-    <p class="muted small">You'll need headphones to record, so the microphone only hears you.</p>
+    <p class="muted small">🎧 Wear headphones, so your microphone only hears you.</p>
   </form>
 </div>
 

@@ -22,13 +22,13 @@
   let now = $state(0)
   let playing = $state(false)
   let selected = $state<string | null>(null)
-  let stillFor = $state('')
   let stopAt: number | null = null
   let busy = $state<string | null>(null)
   let message = $state<string | null>(null)
   let waveform = $state<number[]>([])
   let range = $state<{ start: number | null; end: number | null }>({ start: null, end: null })
   let showKeys = $state(false)
+  let tab = $state<'lines' | 'characters'>('lines')
 
   // Speech models, and the one this browser prefers.
   let models = $state<SpeechModelInfo[]>([])
@@ -46,7 +46,6 @@
     saved = JSON.stringify(m)
     history = [saved]
     at = 0
-    stillFor = m.characters[0]?.id ?? ''
     loadModels()
   })
 
@@ -206,7 +205,6 @@
       color: nextColor(manifest.characters.map((c) => c.color)),
       still: null,
     })
-    stillFor = id
     return id
   }
 
@@ -223,8 +221,9 @@
     return (selectedLine?.character ?? manifest!.characters[0]?.id) || addCharacter()!
   }
 
-  async function captureStill() {
-    if (!manifest || !video || !stillFor) return
+  /** Uses the current frame as a character's picture. */
+  async function captureStill(characterId: string) {
+    if (!manifest || !video) return
     // A square from the middle of the frame.
     const side = Math.min(video.videoWidth, video.videoHeight)
     const canvas = document.createElement('canvas')
@@ -238,7 +237,7 @@
       return
     }
     const { file } = await response.json()
-    const character = manifest.characters.find((c) => c.id === stillFor)
+    const character = manifest.characters.find((c) => c.id === characterId)
     if (character) character.still = file
   }
 
@@ -472,6 +471,62 @@
     )
   }
 
+  // Moving around, the way video editors do.
+
+  const FRAME = 1 / 25
+
+  /** Selects a line and moves the playhead to its start. */
+  function goTo(line: Line | undefined) {
+    if (!line) return
+    selected = line.id
+    seek(line.start)
+  }
+
+  function nextLine(step: 1 | -1) {
+    if (step > 0) goTo(sorted.find((l) => l.start > now + 0.01))
+    else goTo([...sorted].reverse().find((l) => l.start < now - 0.01))
+  }
+
+  /** L plays, and plays faster each time it is pressed again; K stops. */
+  function shuttle() {
+    if (!video) return
+    stopAt = null
+    if (video.paused) {
+      video.playbackRate = 1
+      video.play()
+    } else {
+      video.playbackRate = Math.min(4, video.playbackRate * 2)
+    }
+  }
+
+  function pause() {
+    if (!video) return
+    video.pause()
+    video.playbackRate = 1
+  }
+
+  function markIn() {
+    range.start = round(now)
+    if (range.end !== null && range.end <= range.start) range.end = null
+  }
+
+  function markOut() {
+    range.end = round(now)
+    if (range.start !== null && range.start >= range.end) range.start = null
+  }
+
+  function newCharacterFor(line: Line) {
+    const id = addCharacter()
+    if (id) line.character = id
+    tab = 'characters'
+  }
+
+  // The selected line stays in view in the list.
+  $effect(() => {
+    if (!selected) return
+    document.querySelector(`[data-line="${selected}"]`)?.scrollIntoView({ block: 'nearest' })
+  })
+
   // Keys.
 
   function onKey(e: KeyboardEvent) {
@@ -491,6 +546,10 @@
       } else if (key === 'y') {
         e.preventDefault()
         redo()
+      } else if (key === 'b' || key === 'k') {
+        // Blade, as in Resolve and Premiere.
+        e.preventDefault()
+        splitAtPlayhead()
       }
       return
     }
@@ -501,11 +560,32 @@
         case ' ':
           togglePlay()
           return true
+        case 'l':
+          shuttle()
+          return true
+        case 'k':
+          pause()
+          return true
+        case 'j':
+          seek(now - 2)
+          return true
         case 'arrowleft':
-          seek(now - (e.shiftKey ? 0.1 : 1))
+          seek(now - (e.shiftKey ? 1 : FRAME))
           return true
         case 'arrowright':
-          seek(now + (e.shiftKey ? 0.1 : 1))
+          seek(now + (e.shiftKey ? 1 : FRAME))
+          return true
+        case 'arrowup':
+          nextLine(-1)
+          return true
+        case 'arrowdown':
+          nextLine(1)
+          return true
+        case 'home':
+          seek(0)
+          return true
+        case 'end':
+          seek(duration)
           return true
         case 'a':
           addLine()
@@ -520,15 +600,15 @@
           addCut()
           return true
         case 'i':
-          range.start = round(now)
-          if (range.end !== null && range.end <= range.start) range.end = null
+          markIn()
           return true
         case 'o':
-          range.end = round(now)
-          if (range.start !== null && range.start >= range.end) range.start = null
+          markOut()
+          return true
+        case 'x':
+          range = { start: null, end: null }
           return true
         case 'p':
-        case 'l':
           if (line) playLine(line)
           return true
         case '[':
@@ -548,9 +628,16 @@
         case '-':
           timeline?.zoomBy(1 / 1.5)
           return true
+        case '\\':
+          timeline?.zoomFit()
+          return true
+        case '?':
+          showKeys = !showKeys
+          return true
         case 'escape':
           selected = null
           words = null
+          showKeys = false
           return true
       }
       if (/^[1-9]$/.test(key) && line && manifest) {
@@ -563,21 +650,40 @@
     if (handled) e.preventDefault()
   }
 
-  const keys: [string, string][] = [
-    ['Space', 'play or pause'],
-    ['← →', 'move 1 s (Shift: 0.1 s)'],
-    ['A', 'add a line at the playhead'],
-    ['S', 'split the line at the playhead'],
-    ['M', 'merge the line with the next'],
-    ['[ ]', 'start or end the line at the playhead'],
-    ['1–9', 'give the line to character 1–9'],
-    ['P', 'play the line'],
-    ['Delete', 'delete the line'],
-    ['C', 'mark a cut'],
-    ['I O', 'mark in and out, to cut the clip'],
-    ['+ −', 'zoom (or Ctrl + wheel)'],
-    ['Ctrl Z / Ctrl Y', 'undo / redo'],
-    ['Ctrl S', 'save'],
+  const keys: [string, [string, string][]][] = [
+    [
+      'Playback',
+      [
+        ['Space', 'Play / pause'],
+        ['J K L', 'Back 2 s / stop / play (again: faster)'],
+        ['← →', 'One frame (Shift: 1 s)'],
+        ['↑ ↓', 'Previous / next line'],
+        ['Home End', 'Start / end of the clip'],
+        ['P', 'Play the selected line'],
+      ],
+    ],
+    [
+      'Lines',
+      [
+        ['A', 'Add a line at the playhead'],
+        ['S  Ctrl B', 'Split the line at the playhead'],
+        ['M', 'Merge with the next line'],
+        ['[ ]', 'Set start / end to the playhead'],
+        ['1–9', 'Give the line to character 1–9'],
+        ['Delete', 'Delete the line'],
+      ],
+    ],
+    [
+      'Clip',
+      [
+        ['C', 'Mark a scene cut'],
+        ['I O', 'Mark in / out'],
+        ['X', 'Clear in / out'],
+        ['+ − \\', 'Zoom in / out / fit'],
+        ['Ctrl Z  Ctrl Y', 'Undo / redo'],
+        ['Ctrl S', 'Save'],
+      ],
+    ],
   ]
 </script>
 
@@ -590,7 +696,7 @@
     <div class="row spread">
       <div class="row">
         <button onclick={leave}>← Back</button>
-        <input class="title" bind:value={manifest.title} maxlength="100" />
+        <input class="title" bind:value={manifest.title} maxlength="100" title="Clip title" />
       </div>
       <div class="row">
         {#if working && summary?.status.state === 'working'}
@@ -598,15 +704,18 @@
         {:else if busy}
           <span class="small muted">{busy}…</span>
         {:else if manifest.has_audio && !summary?.separated}
-          <button onclick={() => net.send({ type: 'separate', clip: clipId })} title="Split the voices from the music and effects, so takes replace only the voices">
-            Separate voices
+          <button
+            onclick={() => net.send({ type: 'separate', clip: clipId })}
+            title="Pull the voices away from the music and effects, so players' takes replace only the voices"
+          >
+            Isolate voices
           </button>
         {:else if summary?.separated}
-          <span class="badge good">voices separated</span>
+          <span class="badge good" title="Players' takes replace only the voices; music and effects stay">✓ Voices isolated</span>
         {/if}
         <button title="Undo (Ctrl Z)" disabled={at <= 0} onclick={undo}>↶</button>
         <button title="Redo (Ctrl Y)" disabled={at >= historyLength - 1} onclick={redo}>↷</button>
-        <button class="primary" disabled={!dirty} onclick={save}>{dirty ? 'Save' : 'Saved'}</button>
+        <button class="primary" disabled={!dirty} onclick={save} title="Ctrl S">{dirty ? 'Save' : 'Saved'}</button>
       </div>
     </div>
     {#if message}<p class="notice small">{message}</p>{/if}
@@ -627,155 +736,260 @@
           ></video>
         </div>
 
+        <div class="toolbar">
+          <span class="time" title="Playhead">{clock(now, 2)}</span>
+          <div class="group">
+            <button class="tool" onclick={() => addLine()} title="Add a line at the playhead (A)">＋ Line <kbd>A</kbd></button>
+            <button class="tool" onclick={splitAtPlayhead} title="Split the line under the playhead; its words go where they are spoken (S or Ctrl B)">
+              ✂ Split <kbd>S</kbd>
+            </button>
+            <button class="tool" disabled={!selectedLine} onclick={() => selectedLine && mergeWithNext(selectedLine)} title="Merge the selected line with the next one (M)">
+              ⇣ Merge <kbd>M</kbd>
+            </button>
+          </div>
+          <div class="group">
+            <button class="tool" onclick={addCut} title="Mark a scene cut: recording starts from the cut before a line (C)">Scene cut <kbd>C</kbd></button>
+          </div>
+          <div class="group">
+            <button class="tool" onclick={markIn} title="Mark in (I)">In <kbd>I</kbd></button>
+            <button class="tool" onclick={markOut} title="Mark out (O)">Out <kbd>O</kbd></button>
+          </div>
+        </div>
+
         <Timeline bind:this={timeline} bind:manifest bind:selected {duration} {now} {playing} {waveform} {range} {seek} />
 
-        <div class="row">
-          <span class="muted small time">{clock(now, 2)}</span>
-          <button class="small" onclick={() => addLine()} title="A">Add a line</button>
-          <button class="small" onclick={splitAtPlayhead} title="S: split the line under the playhead, its words where they are spoken">Split line here</button>
-          <button class="small" onclick={addCut} title="C">Mark a cut</button>
-          <span class="grow"></span>
-          <button class="small" onclick={() => timeline?.zoomBy(1 / 1.5)} title="Zoom out (−)">−</button>
-          <button class="small" onclick={() => timeline?.zoomBy(1.5)} title="Zoom in (+)">+</button>
-          <button class="small" onclick={() => (showKeys = !showKeys)}>Keys</button>
+        <div class="row under">
+          {#if range.start !== null || range.end !== null}
+          <div class="rangebar row small">
+            <b>In</b> {range.start === null ? '–' : clock(range.start, 2)}
+            <b>Out</b> {range.end === null ? '–' : clock(range.end, 2)}
+            {#if hasRange}<span class="muted">({(range.end! - range.start!).toFixed(1)} s)</span>{/if}
+            <span class="grow"></span>
+            <button class="small" disabled={!hasRange} onclick={newClipFromRange} title="Copy the part between in and out to a new clip, with its lines">
+              Extract to new clip
+            </button>
+            <button class="small" disabled={!hasRange} onclick={trimToRange} title="Keep only the part between in and out">Trim clip to in–out</button>
+            <button class="small" onclick={() => (range = { start: null, end: null })} title="Clear in and out (X)">Clear</button>
+          </div>
+          {:else}
+            <span class="muted small hint">Drag a line's bar to move it, or its ends to trim it.</span>
+          {/if}
+          <div class="row zoom">
+            <button class="tool" onclick={() => timeline?.zoomBy(1 / 1.5)} title="Zoom out (−)">−</button>
+            <button class="tool" onclick={() => timeline?.zoomFit()} title="Fit the whole clip (\)">Fit</button>
+            <button class="tool" onclick={() => timeline?.zoomBy(1.5)} title="Zoom in (+)">+</button>
+            <button class="tool" class:active={showKeys} onclick={() => (showKeys = !showKeys)} title="Keyboard shortcuts (?)">⌨ Shortcuts</button>
+          </div>
         </div>
+
         {#if showKeys}
           <div class="panel keys small">
-            {#each keys as [k, what] (k)}<span><kbd>{k}</kbd> {what}</span>{/each}
-          </div>
-        {/if}
-
-        {#if manifest.has_audio}
-          <div class="panel stack">
-            <h3>Find the lines for me</h3>
-            <div class="row">
-              <button class="primary" disabled={!!busy || working} onclick={transcribe} title="Write out what is said, as lines: fills in empty lines, and adds lines for speech and sounds not covered yet">
-                Transcribe
-              </button>
-              <select bind:value={model} title="Speech model">
-                {#each models as m (m.id)}
-                  <option value={m.id}>{m.name} · {m.size_mb >= 1000 ? `${(m.size_mb / 1000).toFixed(1)} GB` : `${m.size_mb} MB`}{m.downloaded ? '' : ' (downloads first)'}</option>
-                {/each}
-              </select>
-              <button class="small" disabled={!!busy || working} onclick={findLines} title="Add an empty line for each stretch of speech not covered yet">Only find where people speak</button>
-            </div>
-            <p class="muted small">
-              {#if modelInfo}{modelInfo.note}{/if}
-              {#if !summary?.separated}Voices are separated from the music first, which makes transcribing far more accurate.{/if}
-              Lines with text are left alone. Grunts and other sounds become "(sound)" lines.
-            </p>
-          </div>
-        {/if}
-
-        <div class="panel stack">
-          <div class="row spread">
-            <h3>Characters</h3>
-            <button class="small" onclick={addCharacter}>Add a character</button>
-          </div>
-          {#each manifest.characters as ch, i (ch.id)}
-            <div class="row">
-              <kbd title="Press {i + 1} to give the selected line to {ch.name}">{i + 1}</kbd>
-              <CharacterAvatar character={ch} {clipId} />
-              <input type="color" bind:value={ch.color} />
-              <input class="grow" bind:value={ch.name} maxlength="40" />
-              <button class="small danger" onclick={() => removeCharacter(ch.id)}>Delete</button>
-            </div>
-          {/each}
-          {#if manifest.characters.length}
-            <div class="row small">
-              <span>Use the current frame as the picture of</span>
-              <select bind:value={stillFor}>
-                {#each manifest.characters as ch (ch.id)}<option value={ch.id}>{ch.name}</option>{/each}
-              </select>
-              <button class="small" onclick={captureStill}>Take picture</button>
-            </div>
-          {/if}
-        </div>
-
-        <div class="panel stack">
-          <h3>Cuts</h3>
-          {#if manifest.cuts.length === 0}
-            <p class="muted small">Mark where the picture cuts to a new shot. Recording starts at the cut before a line, which feels more natural.</p>
-          {/if}
-          <div class="row">
-            {#each manifest.cuts as cut (cut)}
-              <span class="badge">
-                <button class="link" onclick={() => seek(cut)}>{clock(cut, 2)}</button>
-                <button class="link" title="Remove" onclick={() => (manifest!.cuts = manifest!.cuts.filter((c) => c !== cut))}>×</button>
-              </span>
+            {#each keys as [group, list] (group)}
+              <div class="stack">
+                <b>{group}</b>
+                {#each list as [k, what] (k)}<span class="row"><kbd>{k}</kbd> {what}</span>{/each}
+              </div>
             {/each}
           </div>
-        </div>
-
-        <div class="panel stack">
-          <h3>Cut the clip</h3>
-          <div class="row small">
-            <button class="small" onclick={() => (range.start = round(now))} title="I">Mark in</button>
-            <span>{range.start === null ? '–' : clock(range.start)}</span>
-            <button class="small" onclick={() => (range.end = round(now))} title="O">Mark out</button>
-            <span>{range.end === null ? '–' : clock(range.end)}</span>
-            {#if range.start !== null || range.end !== null}
-              <button class="small link" onclick={() => (range = { start: null, end: null })}>clear</button>
-            {/if}
-          </div>
-          <div class="row">
-            <button class="small" disabled={!hasRange} onclick={newClipFromRange} title="Copy the part between in and out to a new clip, with its lines">New clip from in–out</button>
-            <button class="small" disabled={!hasRange} onclick={trimToRange} title="Keep only the part between in and out">Trim to in–out</button>
-            <button class="small" onclick={splitClipHere} title="Split the clip into two clips at the playhead">Split clip at playhead</button>
-          </div>
-          <p class="muted small">New clips keep their lines, cuts and characters. To join clips, choose "Join clips" in the clip list.</p>
-        </div>
-      </section>
-
-      <section class="panel stack lines">
-        <h3>Lines ({manifest.lines.length})</h3>
-        {#if manifest.lines.length === 0}
-          <p class="muted small">Press Transcribe to have the lines written out for you, or play the clip and press "Add a line" where someone speaks.</p>
         {/if}
-        {#each sorted as line (line.id)}
-          {@const ch = manifest.characters.find((c) => c.id === line.character)}
-          {@const timed = words?.line === line.id && words.key === wordKey(line) ? words.words : null}
-          <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-          <div class="line" class:selected={selected === line.id} style:--color={ch?.color} onclick={() => (selected = line.id)}>
+
+        <details class="panel more">
+          <summary><b>More clip tools</b> <span class="muted small">split the clip in two, scene cuts</span></summary>
+          <div class="stack">
             <div class="row">
-              <select bind:value={line.character}>
-                {#each manifest.characters as c (c.id)}<option value={c.id}>{c.name}</option>{/each}
-              </select>
-              <button class="small" onclick={() => playLine(line)}>Play</button>
-              {#if manifest.has_audio && line.text.trim()}
-                <button class="small" class:active={!!timed} disabled={loadingWords === line.id} onclick={() => showWords(line)} title="Split this line at a word: the program finds when it is spoken">
-                  {loadingWords === line.id ? 'Timing words…' : 'Split at a word'}
-                </button>
-              {/if}
-              <button class="small" onclick={() => mergeWithNext(line)} title="Join with the next line (M)">Merge ↓</button>
-              <button class="small danger" onclick={() => removeLine(line.id)}>Delete</button>
+              <button class="small" onclick={splitClipHere} title="Split the clip into two clips at the playhead">Split clip at playhead</button>
+              <span class="muted small">To join clips, use "Join clips" in your clip list.</span>
             </div>
-            {#if timed}
-              <div class="words">
-                {#each timed as w, i (i)}
-                  {#if i > 0}
-                    <button class="splitter" title="Split here, at {clock(w.start, 2)}" onclick={(e) => { e.stopPropagation(); splitAtWord(line, timed, i) }}>✂</button>
-                  {/if}
-                  <button class="word" title="{clock(w.start, 2)}–{clock(w.end, 2)}: play" onclick={(e) => { e.stopPropagation(); playFrom(w.start - 0.05, w.end + 0.1) }}>{w.text}</button>
+            <div class="stack">
+              <span class="small"><b>Scene cuts</b> <span class="muted">· recording starts from the cut before a line, which feels natural</span></span>
+              {#if manifest.cuts.length === 0}
+                <p class="muted small">None yet. Press C where the picture cuts to a new shot.</p>
+              {/if}
+              <div class="row">
+                {#each manifest.cuts as cut (cut)}
+                  <span class="badge">
+                    <button class="link" onclick={() => seek(cut)}>{clock(cut, 2)}</button>
+                    <button class="link" title="Remove" onclick={() => (manifest!.cuts = manifest!.cuts.filter((c) => c !== cut))}>×</button>
+                  </span>
                 {/each}
               </div>
-              <p class="muted small">Click ✂ between two words to split the line there. Click a word to hear it.</p>
-            {/if}
-            <textarea rows="2" placeholder="What they say" bind:value={line.text}></textarea>
-            {#if line.text.trim() === '(sound)'}
-              <p class="muted small">A sound, not words: players make it however they like.</p>
-            {/if}
-            <div class="row small">
-              <span>From</span>
-              <input type="number" step="0.05" min="0" bind:value={line.start} />
-              <button class="small" title="Start at the playhead ([)" onclick={() => (line.start = round(now))}>Now</button>
-              <span>to</span>
-              <input type="number" step="0.05" min="0" bind:value={line.end} />
-              <button class="small" title="End at the playhead (])" onclick={() => (line.end = round(now))}>Now</button>
             </div>
-            {#if line.end <= line.start}<span class="badge bad">Ends before it starts</span>{/if}
           </div>
-        {/each}
+        </details>
+      </section>
+
+      <section class="panel side">
+        <div class="tabs">
+          <button class:on={tab === 'lines'} onclick={() => (tab = 'lines')}>Lines <span class="count">{manifest.lines.length}</span></button>
+          <button class:on={tab === 'characters'} onclick={() => (tab = 'characters')}>
+            Characters <span class="count">{manifest.characters.length}</span>
+          </button>
+        </div>
+
+        {#if tab === 'characters'}
+          <div class="stack pane">
+            {#each manifest.characters as ch, i (ch.id)}
+              <div class="character row">
+                <kbd title="Press {i + 1} to give the selected line to {ch.name}">{i + 1}</kbd>
+                <CharacterAvatar character={ch} {clipId} />
+                <input class="grow" bind:value={ch.name} maxlength="40" aria-label="Character name" />
+                <input type="color" bind:value={ch.color} title="Colour" />
+                <button class="small" onclick={() => captureStill(ch.id)} title="Use the frame under the playhead as {ch.name}'s picture">📷 Use frame</button>
+                <button class="small danger" onclick={() => removeCharacter(ch.id)} title="Delete {ch.name}">✕</button>
+              </div>
+            {/each}
+            <button onclick={addCharacter}>＋ Add a character</button>
+            <p class="muted small">
+              Players pick a character in the lobby. Pause on a good shot of someone and press 📷 to make it their picture.
+              Press 1–9 to give the selected line to a character.
+            </p>
+          </div>
+        {:else}
+          <div class="stack pane">
+            {#if manifest.has_audio}
+              {#if manifest.lines.length === 0}
+                <div class="start stack">
+                  <h3>Let the computer write the lines</h3>
+                  <p class="small muted">
+                    It listens to the clip and adds a line for each sentence, with its words. Grunts and other sounds become "(sound)" lines.
+                    {#if !summary?.separated}Voices are isolated first, which makes it far more accurate.{/if}
+                  </p>
+                  <button class="primary big" disabled={!!busy || working} onclick={transcribe}>✨ Transcribe</button>
+                  <p class="small muted">Or play the clip and press <kbd>A</kbd> wherever someone speaks.</p>
+                </div>
+              {:else}
+                <div class="row">
+                  <button class="primary small" disabled={!!busy || working} onclick={transcribe} title="Fill in empty lines, and add lines for speech and sounds not covered yet. Lines with text are left alone.">
+                    ✨ Transcribe
+                  </button>
+                  <button class="small" disabled={!!busy || working} onclick={findLines} title="Add an empty line for each stretch of speech not covered yet">
+                    Only find where people speak
+                  </button>
+                </div>
+              {/if}
+              <details class="small">
+                <summary class="muted">Speech model: {modelInfo?.name ?? model}</summary>
+                <div class="stack model">
+                  <select bind:value={model} title="Speech model">
+                    {#each models as m (m.id)}
+                      <option value={m.id}>
+                        {m.name} · {m.size_mb >= 1000 ? `${(m.size_mb / 1000).toFixed(1)} GB` : `${m.size_mb} MB`}{m.downloaded ? '' : ' (downloads first)'}
+                      </option>
+                    {/each}
+                  </select>
+                  {#if modelInfo}<span class="muted">{modelInfo.note}</span>{/if}
+                  {#if manifest.lines.length === 0}
+                    <button class="small" disabled={!!busy || working} onclick={findLines} title="Add an empty line for each stretch of speech">
+                      Only find where people speak
+                    </button>
+                  {/if}
+                </div>
+              </details>
+            {:else if manifest.lines.length === 0}
+              <p class="muted small">This clip has no sound. Play it and press <kbd>A</kbd> wherever someone should speak.</p>
+            {/if}
+
+            <div class="list">
+              {#each sorted as line (line.id)}
+                {@const ch = manifest.characters.find((c) => c.id === line.character)}
+                {@const timed = words?.line === line.id && words.key === wordKey(line) ? words.words : null}
+                {@const open = selected === line.id}
+                <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+                <div
+                  class="line"
+                  class:selected={open}
+                  style:--color={ch?.color}
+                  data-line={line.id}
+                  data-text={line.text}
+                  data-start={line.start}
+                  onclick={() => !open && goTo(line)}
+                >
+                  {#if !open}
+                    <div class="row compact">
+                      {#if ch}<CharacterAvatar character={ch} {clipId} size={1.5} />{/if}
+                      <span class="muted small at">{clock(line.start)}</span>
+                      <span class="preview" class:empty={!line.text.trim()}>{line.text.trim() || 'No text yet'}</span>
+                      {#if line.end <= line.start}<span class="badge bad">!</span>{/if}
+                    </div>
+                  {:else}
+                    <div class="chips">
+                      {#each manifest.characters as c, i (c.id)}
+                        <button
+                          class="chip"
+                          class:on={line.character === c.id}
+                          style:--color={c.color}
+                          title="{c.name} says this ({i + 1})"
+                          onclick={() => (line.character = c.id)}
+                        >
+                          <span class="dot"></span>{c.name}
+                        </button>
+                      {/each}
+                      <button class="chip" onclick={() => newCharacterFor(line)} title="Add a character and give them this line">＋</button>
+                    </div>
+                    {#if timed}
+                      <div class="words">
+                        {#each timed as w, i (i)}
+                          {#if i > 0}
+                            <button
+                              class="splitter"
+                              title="Split here, at {clock(w.start, 2)}"
+                              onclick={(e) => {
+                                e.stopPropagation()
+                                splitAtWord(line, timed, i)
+                              }}>✂</button
+                            >
+                          {/if}
+                          <button
+                            class="word"
+                            title="{clock(w.start, 2)}–{clock(w.end, 2)}: play"
+                            onclick={(e) => {
+                              e.stopPropagation()
+                              playFrom(w.start - 0.05, w.end + 0.1)
+                            }}>{w.text}</button
+                          >
+                        {/each}
+                      </div>
+                      <p class="muted small">Click ✂ between two words to split the line there. Click a word to hear it.</p>
+                    {/if}
+                    <textarea rows="2" placeholder="What they say" bind:value={line.text}></textarea>
+                    {#if line.text.trim() === '(sound)'}
+                      <p class="muted small">A sound, not words: players make it however they like.</p>
+                    {/if}
+                    <div class="row small times">
+                      <span>Start</span>
+                      <input type="number" step="0.05" min="0" bind:value={line.start} aria-label="Start (seconds)" />
+                      <button class="small" title="Set to the playhead ([)" onclick={() => (line.start = round(now))}>Now</button>
+                      <span>End</span>
+                      <input type="number" step="0.05" min="0" bind:value={line.end} aria-label="End (seconds)" />
+                      <button class="small" title="Set to the playhead (])" onclick={() => (line.end = round(now))}>Now</button>
+                    </div>
+                    {#if line.end <= line.start}<span class="badge bad">Ends before it starts</span>{/if}
+                    <div class="row">
+                      <button class="small" onclick={() => playLine(line)} title="P">▶ Play</button>
+                      {#if manifest.has_audio && line.text.trim()}
+                        <button
+                          class="small"
+                          class:active={!!timed}
+                          disabled={loadingWords === line.id}
+                          onclick={() => showWords(line)}
+                          title="Pick a word to split the line at: the program finds when it is spoken"
+                        >
+                          {loadingWords === line.id ? 'Timing words…' : '✂ Split at a word'}
+                        </button>
+                      {/if}
+                      <button class="small" onclick={() => mergeWithNext(line)} title="Merge with the next line (M)">Merge ↓</button>
+                      <span class="grow"></span>
+                      <button class="small danger" onclick={() => removeLine(line.id)} title="Delete">Delete</button>
+                    </div>
+                  {/if}
+                </div>
+              {/each}
+            </div>
+            {#if manifest.lines.length > 0}
+              <p class="muted small">Click a line to edit it. ↑ ↓ move between lines.</p>
+            {/if}
+          </div>
+        {/if}
       </section>
     </div>
   </div>
@@ -784,7 +998,7 @@
 <style>
   .editor {
     display: grid;
-    grid-template-columns: minmax(0, 3fr) minmax(20rem, 2fr);
+    grid-template-columns: minmax(0, 3fr) minmax(22rem, 2fr);
     gap: 1.2rem;
     align-items: start;
   }
@@ -802,10 +1016,6 @@
     flex: 1;
     min-width: 0.5rem;
   }
-  .time {
-    min-width: 4.5rem;
-    font-variant-numeric: tabular-nums;
-  }
   .notice {
     margin: 0;
     padding: 0.4rem 0.7rem;
@@ -813,10 +1023,70 @@
     background: var(--panel-2);
     border: 1px solid var(--line);
   }
+  .toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.3rem 0.4rem;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+  }
+  .time {
+    min-width: 4.4rem;
+    font: 600 0.95rem/1 ui-monospace, 'SF Mono', Menlo, monospace;
+    color: var(--accent-2);
+  }
+  .group {
+    display: flex;
+    gap: 0.1rem;
+    padding-left: 0.35rem;
+    border-left: 1px solid var(--line);
+  }
+  .tool {
+    font-size: 0.85rem;
+    padding: 0.25em 0.45em;
+    background: none;
+    border-color: transparent;
+  }
+  .tool:hover:not(:disabled),
+  .tool.active {
+    background: var(--panel-2);
+    border-color: var(--line);
+  }
+  .tool kbd {
+    opacity: 0.6;
+    font-size: 0.7rem;
+  }
+  .under {
+    flex-wrap: nowrap;
+    align-items: center;
+  }
+  .under > :first-child {
+    flex: 1;
+    min-width: 0;
+  }
+  .zoom {
+    gap: 0.1rem;
+    flex: none;
+  }
+  .rangebar {
+    padding: 0.35rem 0.6rem;
+    border: 1px solid var(--accent-2);
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--accent-2) 8%, var(--bg));
+  }
+  .hint {
+    margin: 0;
+  }
   .keys {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
-    gap: 0.3rem 1rem;
+    grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr));
+    gap: 0.6rem 1.2rem;
+  }
+  .keys .stack {
+    gap: 0.25rem;
   }
   kbd {
     display: inline-block;
@@ -829,26 +1099,144 @@
     font: 600 0.8rem/1.5 inherit;
     text-align: center;
   }
-  .lines {
+  .more summary {
+    cursor: pointer;
+  }
+  .more[open] summary {
+    margin-bottom: 0.6rem;
+  }
+  .side {
+    padding: 0;
     max-height: calc(100vh - 8rem);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .tabs {
+    display: flex;
+    border-bottom: 1px solid var(--line);
+  }
+  .tabs button {
+    flex: 1;
+    justify-content: center;
+    background: none;
+    border: none;
+    border-bottom: 2px solid transparent;
+    border-radius: 0;
+    padding: 0.7em;
+    color: var(--muted);
+  }
+  .tabs button.on {
+    color: var(--text);
+    border-bottom-color: var(--accent);
+  }
+  .count {
+    font-size: 0.75rem;
+    background: var(--panel-2);
+    border-radius: 999px;
+    padding: 0 0.5em;
+  }
+  .pane {
+    padding: 0.8rem 1rem;
     overflow: auto;
+  }
+  .start {
+    text-align: center;
+    align-items: center;
+    padding: 1rem 0.5rem;
+    border: 1px dashed var(--line);
+    border-radius: 10px;
+  }
+  .start p {
+    margin: 0;
+  }
+  .model {
+    padding-top: 0.4rem;
+  }
+  details summary {
+    cursor: pointer;
+  }
+  .character {
+    flex-wrap: nowrap;
+  }
+  .character input.grow {
+    min-width: 4rem;
+  }
+  .list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
   }
   .line {
     border: 1px solid var(--line);
     border-left: 4px solid var(--color, var(--line));
     border-radius: 8px;
-    padding: 0.5rem;
+    padding: 0.35rem 0.5rem;
     display: flex;
     flex-direction: column;
-    gap: 0.4rem;
+    gap: 0.45rem;
     background: var(--panel-2);
+    cursor: pointer;
+  }
+  .line:hover:not(.selected) {
+    border-color: var(--muted);
+    border-left-color: var(--color, var(--muted));
   }
   .line.selected {
     border-color: var(--accent);
     border-left-color: var(--color, var(--accent));
+    padding: 0.6rem;
+    cursor: default;
   }
-  .line input[type='number'] {
-    width: 5.5rem;
+  .compact {
+    flex-wrap: nowrap;
+    gap: 0.5rem;
+  }
+  .at {
+    font-variant-numeric: tabular-nums;
+    min-width: 2.6rem;
+  }
+  .preview {
+    flex: 1;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .preview.empty {
+    color: var(--muted);
+    font-style: italic;
+  }
+  .chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.3rem;
+  }
+  .chip {
+    font-size: 0.85rem;
+    padding: 0.2em 0.7em;
+    border-radius: 999px;
+    background: var(--bg);
+  }
+  .chip .dot {
+    width: 0.6rem;
+    height: 0.6rem;
+    border-radius: 50%;
+    background: var(--color);
+  }
+  .chip.on {
+    background: var(--color);
+    border-color: var(--color);
+    color: #15131b;
+  }
+  .chip.on .dot {
+    background: #15131b;
+  }
+  .times {
+    flex-wrap: nowrap;
+  }
+  .times input[type='number'] {
+    width: 4.6rem;
   }
   button.active {
     border-color: var(--accent);

@@ -45,14 +45,14 @@
       const delays = answerDelays(recording, beeps)
       if (delays.length < 5) {
         stage = 'failed'
-        message = `Only ${delays.length} of ${BEEPS} beeps were answered. Say "ta" louder, right on each beep.`
+        message = `We only heard you on ${delays.length} of ${BEEPS} beeps. Say "ta" a bit louder, right on each beep.`
         return
       }
       const m = median(delays)
       const spread = median(delays.map((d) => Math.abs(d - m)))
       if (spread > 0.045) {
         stage = 'failed'
-        message = 'Your answers were uneven. Try to land each "ta" exactly on the beep.'
+        message = 'Your timing was a bit uneven. Try to land each "ta" exactly on the beep.'
         return
       }
       result = Math.max(0, m)
@@ -68,30 +68,30 @@
 
 <div class="modal-backdrop">
   <div class="panel modal stack">
-    <h2>Calibrate</h2>
+    <h2>Sound check</h2>
     {#if stage === 'intro'}
-      <p>
-        This measures how long sound takes to reach your ears and your voice to reach the game, so your
-        takes line up with the video.
-      </p>
-      <p><b>Put on your headphones.</b> You'll hear {BEEPS} beeps. Say <b>"ta"</b> exactly on each one.</p>
+      <p>A quick test so your voice lines up with the video. It takes ten seconds.</p>
+      <ol>
+        <li>Put on your headphones.</li>
+        <li>You'll hear {BEEPS} beeps. Say <b>"ta"</b> right on each one, like clapping along.</li>
+      </ol>
       {#if savedLatency() !== null}
-        <p class="muted small">Your last result was {Math.round((savedLatency() ?? 0) * 1000)} ms.</p>
+        <p class="muted small">You've done this before on this device; doing it again is fine.</p>
       {/if}
       <div class="row">
         <button class="primary" onclick={run}>Start</button>
         <button onclick={close}>Cancel</button>
       </div>
     {:else if stage === 'running'}
-      <p>Say "ta" on each beep…</p>
+      <p>Say <b>"ta"</b> on each beep…</p>
       <div class="beats">
         {#each Array(BEEPS) as _, i (i)}
           <span class:on={i === beat} class:past={i < beat}></span>
         {/each}
       </div>
     {:else if stage === 'done'}
-      <p>Your delay is <b>{Math.round((result ?? 0) * 1000)} ms</b>. Your takes will be moved back by this much.</p>
-      <p class="muted small">Calibrate again if you change headphones or microphone.</p>
+      <p><b>All set!</b> Your voice will line up with the video.</p>
+      <p class="muted small">Do it again if you change headphones or microphone. (Your delay: {Math.round((result ?? 0) * 1000)} ms.)</p>
       <div class="row"><button class="primary" onclick={close}>Done</button></div>
     {:else}
       <p>{message}</p>

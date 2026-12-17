@@ -4,7 +4,7 @@
   import { Recorder, encodeWav, toBuffer, loadBuffer, savedLatency, guessedLatency, unlockAudio } from '../lib/audio'
   import { playSegment, type Segment, type Track } from '../lib/player'
   import { runUp, runOut, window as lineWindow, loadClipAudio, clipTracks, type ClipAudio } from '../lib/clip'
-  import { clock } from '../lib/format'
+  import { clock, scoreLabel } from '../lib/format'
   import type { Line } from '../protocol/Line'
   import type { Comparison } from '../protocol/Comparison'
   import CharacterAvatar from './CharacterAvatar.svelte'
@@ -165,6 +165,9 @@
 
   const active = $derived(busy ? lines.find((l) => l.id === busy!.line) : undefined)
   const recorded = $derived(lines.filter((l) => game.takes[l.id]).length)
+  const recordedMine = $derived(mine.filter((l) => game.takes[l.id]).length)
+  /** The graph is explained under the first take that has one. */
+  const explained = $derived(mine.find((l) => comparisons[l.id] && game.takes[l.id])?.id)
 
   function countdown(line: Line, t: number): string {
     const left = line.start - t
@@ -201,9 +204,13 @@
       </div>
       <div class="row small">
         {#if manifest?.has_audio}
-          <label class="row"><input type="checkbox" bind:checked={guide} /> Hear the original line while recording</label>
+          <label class="row" title="Play the original voice in your headphones as a guide. It isn't recorded."
+            ><input type="checkbox" bind:checked={guide} /> Hear the original voice while I record</label
+          >
           {#if !manifest.separated && !guide}
-            <label class="row">Original under your lines <input type="range" min="0" max="0.5" step="0.05" bind:value={duck} /></label>
+            <label class="row" title="How loud the clip's own sound plays during your lines"
+              >Clip sound during my lines <input type="range" min="0" max="0.5" step="0.05" bind:value={duck} /></label
+            >
           {/if}
         {/if}
       </div>
@@ -211,7 +218,7 @@
     </div>
     {#if latency === null}
       <p class="badge warn">
-        You haven't calibrated, so your takes may be a little off. <button class="small" onclick={calibrate}>Calibrate</button>
+        Do the quick sound check so your voice lines up with the video. <button class="small" onclick={calibrate}>Sound check</button>
       </p>
     {/if}
     {#if loadError}<p class="badge bad">Could not load the clip's sound: {loadError}</p>{/if}
@@ -220,6 +227,11 @@
       <h2>Your lines</h2>
       {#if mine.length === 0}
         <p class="muted">You have no lines in this clip. Watch the others' progress, or ask the host for a character.</p>
+      {:else if recordedMine === 0}
+        <div class="howto small">
+          <b>How it works:</b> press <b>● Record</b>. The clip plays from just before your line and counts down 3, 2, 1.
+          Say the line when you see <b>Now</b>, while the words are on screen. Try again as often as you like: only your last take is used.
+        </div>
       {/if}
       {#each mine as line (line.id)}
         {@const ch = character(line.character)}
@@ -231,21 +243,27 @@
               <span class="muted small">{clock(line.start)}</span>
             </span>
             {#if take?.score != null}
-              <span class="badge" class:good={take.score >= 70} class:warn={take.score < 70}>match {take.score}%</span>
+              {@const label = scoreLabel(take.score)}
+              <span class="badge {label.tone}" title="Timing match with the original: {take.score}%">{label.text}</span>
             {:else if take}
-              <span class="badge good">recorded</span>
+              <span class="badge good">✓ Recorded</span>
             {:else}
-              <span class="badge">not recorded</span>
+              <span class="badge">To do</span>
             {/if}
           </div>
           <p class="text">{line.text || '(no text)'}</p>
           {#if comparisons[line.id] && take}
             <Envelope comparison={comparisons[line.id]} color={ch?.color} />
+            {#if line.id === explained}<span class="muted small legend">Grey is the original, the line is you: the closer they follow each other, the better the timing.</span>{/if}
           {/if}
           <div class="row">
-            <button class="small" disabled={!clipAudio || !!busy} onclick={() => play('listen', line)}>Listen</button>
-            <button class="small primary" disabled={!clipAudio || !!busy} onclick={() => record(line)}>{take ? 'Retake' : 'Record'}</button>
-            <button class="small" disabled={!clipAudio || !take || !!busy} onclick={() => play('playback', line)}>Play back</button>
+            <button class="primary" disabled={!clipAudio || !!busy} onclick={() => record(line)}>● {take ? 'Try again' : 'Record'}</button>
+            <button class="small" disabled={!clipAudio || !!busy} onclick={() => play('listen', line)} title="Hear how the line goes in the clip">
+              ▶ Hear the original
+            </button>
+            {#if take}
+              <button class="small" disabled={!clipAudio || !!busy} onclick={() => play('playback', line)} title="Hear your take in the clip">▶ Hear yours</button>
+            {/if}
           </div>
         </div>
       {/each}
@@ -254,7 +272,8 @@
 
   <aside class="stack">
     <div class="panel stack">
-      <h2>Progress</h2>
+      <h2>Everyone's progress</h2>
+      <div class="progress"><div style:width="{(recorded / Math.max(1, lines.length)) * 100}%"></div></div>
       <p class="muted small">{recorded} of {lines.length} lines recorded</p>
       {#each manifest?.characters ?? [] as ch (ch.id)}
         {@const own = lines.filter((l) => l.character === ch.id)}
@@ -264,18 +283,18 @@
             <CharacterAvatar character={ch} clipId={clip.id} size={1.6} />
             <span>{ch.name} <span class="muted small">· {game.cast[ch.id] ? playerName(game.cast[ch.id]) : 'original voice'}</span></span>
           </span>
-          <span class="small">{game.cast[ch.id] ? `${done}/${own.length}` : ''}</span>
+          <span class="small">{game.cast[ch.id] ? (done === own.length ? '✓ done' : `${done}/${own.length}`) : ''}</span>
         </div>
       {/each}
     </div>
     {#if net.host}
       <div class="panel stack">
         <button class="primary big" onclick={() => net.send({ type: 'finish_recording' })}>Finish and watch</button>
-        <p class="muted small">Lines nobody recorded keep their original voice.</p>
+        <p class="muted small">Press when everyone is happy with their takes. Lines nobody recorded keep their original voice.</p>
         <button onclick={() => net.send({ type: 'back_to_lobby' })}>Back to the lobby</button>
       </div>
     {:else}
-      <p class="muted small">When everyone is done, the host puts the dub together.</p>
+      <p class="muted small">When everyone is done, the host puts the dub together and you watch it here.</p>
     {/if}
   </aside>
 </div>
@@ -368,6 +387,15 @@
   }
   .take.current {
     border-color: var(--accent);
+  }
+  .howto {
+    padding: 0.6rem 0.8rem;
+    border-radius: 8px;
+    background: var(--panel-2);
+    border-left: 3px solid var(--accent-2);
+  }
+  .legend {
+    margin-top: -0.3rem;
   }
   .text {
     margin: 0;

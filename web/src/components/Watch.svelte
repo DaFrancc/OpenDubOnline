@@ -3,7 +3,7 @@
   import { net, clipFile, playerName } from '../lib/net.svelte'
   import { loadBuffer, outputLatency, unlockAudio } from '../lib/audio'
   import { playSegment, volume, type Segment } from '../lib/player'
-  import { clock } from '../lib/format'
+  import { clock, scoreLabel } from '../lib/format'
   import CharacterAvatar from './CharacterAvatar.svelte'
 
   const game = $derived(net.state!)
@@ -132,7 +132,7 @@
         <button class="primary" disabled={!mix} onclick={togglePlay}>{playback.playing ? 'Pause' : 'Play'}</button>
         <button onclick={() => seek(0)}>Restart</button>
       {:else}
-        <span class="badge">{playback.playing ? 'Playing' : 'Paused'} · the host controls playback</span>
+        <span class="badge">{playback.playing ? '▶ Playing' : 'Paused'} · the host controls playback</span>
       {/if}
       <input
         class="seek"
@@ -156,7 +156,7 @@
 
   <aside class="stack">
     <div class="panel stack">
-      <h2>Lines</h2>
+      <h2>Who said what</h2>
       {#each sorted as line (line.id)}
         {@const ch = character(line.character)}
         {@const take = game.takes[line.id]}
@@ -169,18 +169,19 @@
             </span>
           </span>
           {#if take?.score != null}
-            <span class="badge" class:good={take.score >= 70} class:warn={take.score < 70}>{take.score}%</span>
+            {@const label = scoreLabel(take.score)}
+            <span class="badge {label.tone}" title="Timing match with the original: {take.score}%">{label.text}</span>
           {/if}
         </div>
       {/each}
     </div>
     {#if net.host}
       <div class="panel stack">
-        <button onclick={() => net.send({ type: 'start_recording' })}>Record more</button>
+        <button onclick={() => net.send({ type: 'start_recording' })} title="Go back and redo some lines">Record more</button>
         <button onclick={() => net.send({ type: 'back_to_lobby' })}>Back to the lobby</button>
         <button
           class="danger"
-          onclick={() => confirm('Throw away every take for this clip?') && net.send({ type: 'clear_takes' })}>Start over</button
+          onclick={() => confirm('Throw away every take for this clip?') && net.send({ type: 'clear_takes' })}>Start over (delete takes)</button
         >
       </div>
     {/if}

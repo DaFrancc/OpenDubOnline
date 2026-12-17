@@ -52,8 +52,8 @@
       {#if net.status !== 'open'}<span class="badge warn">Reconnecting…</span>{/if}
       {#if player}
         <span class="muted">{player.name}{net.host ? ' (host)' : ''}</span>
-        <button class="small" onclick={() => (calibrating = true)}>
-          {calibrated ? `Delay ${Math.round(player.latency_ms ?? (savedLatency() ?? 0) * 1000)} ms` : 'Calibrate'}
+        <button class="small" class:warn={!calibrated} onclick={() => (calibrating = true)} title="Lines your voice up with the video">
+          {calibrated ? '✓ Sound check' : 'Sound check'}
         </button>
       {/if}
     </div>
@@ -78,7 +78,7 @@
     {:else if phase === 'mixing'}
       <div class="panel center">
         <h2>Putting the dub together…</h2>
-        <p class="muted">The host's computer is mixing everyone's takes.</p>
+        <p class="muted">Mixing everyone's voices into the clip. It only takes a moment.</p>
       </div>
     {:else if phase === 'watching'}
       <Watch />
@@ -123,6 +123,10 @@
   .notice.bad {
     background: color-mix(in srgb, var(--bad) 18%, var(--bg));
     color: var(--bad);
+  }
+  button.warn {
+    border-color: var(--accent-2);
+    color: var(--accent-2);
   }
   .center {
     text-align: center;
