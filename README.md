@@ -16,8 +16,15 @@ Windows and macOS are all untried.
 - Import any video ffmpeg reads; it is converted for every browser.
 - Separate the voices from the music and effects (downloads a 64 MB model the first
   time), so takes replace only the voices.
+- Transcribe a clip: the lines are written out for you, split into sentences, with
+  grunts and other wordless sounds as "(sound)" lines. Uses OpenAI's Whisper, in a
+  size you choose (150 MB to 3 GB, downloaded the first time it is used).
 - Edit a clip: characters with pictures from the video, lines with text and times,
-  cuts between shots, and finding the speech automatically.
+  cuts between shots. Lines can be dragged on a waveform timeline, split at a word
+  (the program finds when each word is spoken), merged, and given to characters with
+  the number keys; there is undo, and keys for most things.
+- Cut a clip: trim it, split it in two, or copy a part into a new clip; join clips
+  into one. Lines, cuts and characters come along.
 - Players join with a name, calibrate their microphone delay, and pick characters.
 - Record lines against the clip with a countdown, hear them back, retake, and see how
   well each matches the original.
@@ -49,9 +56,11 @@ clips, cast characters, and start and stop each round.
 
 ## How a game goes
 
-1. **Import** a video in the lobby (Clips, then Import video). **Separate voices** if
-   it has sound, then **Edit** it: add characters, take their pictures from the
-   video, and mark their lines (or press Find lines automatically). Save.
+1. **Import** a video in the lobby (Clips, then Import video), then **Edit** it:
+   press **Transcribe** to have the lines written out (this separates the voices
+   from the music first), name the characters and give each line to one (select a
+   line, press 1, 2, 3…), take their pictures from the video, and fix any words.
+   Save.
 2. **Choose** the clip. Players pick a character each (or the host casts them), and
    press **Calibrate** in the corner with their headphones on.
 3. **Start recording.** Everyone records their own lines. Characters nobody plays
@@ -87,6 +96,13 @@ the clip (within 30 ms), that host and friend watch in step, export and packages
 needs Linux with PulseAudio, espeak-ng and Playwright; the comments at its top say
 how to set up.
 
+`tools/e2e/editor.mjs` tests the editor in one browser on any video: transcribing,
+splitting a line at a word, undo, merging, dragging on the timeline, cutting a new
+clip and joining clips.
+
+`opendub transcribe MODEL_FOLDER VOICES_16K.wav` (hidden) prints what a speech model
+hears in a 16 kHz mono WAV, with each word's time.
+
 ## Layout of the repository
 
 | Path | What |
@@ -97,8 +113,11 @@ how to set up.
 | `crates/host/src/media.rs` | ffmpeg: converting, mixing, export |
 | `crates/host/src/separate.rs` | Voice separation (MDX-Net on ONNX Runtime) |
 | `crates/host/src/score.rs` | Scoring takes, levelling them, finding speech |
+| `crates/host/src/transcribe.rs` | Speech to text and word times (Whisper on candle) |
+| `crates/host/src/whisper_model.rs` | Whisper's network, from candle, keeping its attention |
 | `crates/host/src/library.rs` | Clips on disk and `.odub` packages |
 | `web/` | The site every player uses (TypeScript, Svelte, Vite) |
 | `web/src/lib/audio.ts` | Microphone, recording and calibration |
 | `web/src/lib/player.ts` | Playing a clip's sound in step with its video |
+| `web/src/components/Editor.svelte` | The clip editor; `Timeline.svelte` is its timeline |
 | `tools/` | The test clip maker and the end-to-end test |

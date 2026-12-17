@@ -33,12 +33,46 @@ from a link, Jackbox style. Voice chat is not part of the game: people talk on D
 | Converting video, mixing, export | ffmpeg, on the PATH or beside the program, run as a command |
 | Separating voices from music and effects | An MDX-Net model (Kim Vocal 2, from Ultimate Vocal Remover) on ONNX Runtime (the `ort` crate); once per clip, on request. The model (64 MB) is downloaded from UVR's GitHub releases the first time and checked against its SHA-256 |
 | Scoring and levelling takes, finding speech | Loudness envelopes, 100 values a second |
+| Transcribing, timing words | OpenAI's Whisper on candle (pure Rust), see below |
+| Cutting and joining clips | ffmpeg, encoding the picture again so cuts are exact to the frame |
 | Clip packages | serde and zip |
 | Message types shared with the site | ts-rs writes TypeScript from the Rust types during `cargo test` |
 
 Separation runs on the CPU at about twice real time on four cores (a 20-second clip
 takes 10 seconds). On the test clip it raised the voices' signal-to-distortion ratio
 from 1 dB (the mix itself) to 10 dB.
+
+### Transcription
+
+The host transcribes a clip on request, in the editor:
+
+1. The voices are separated from the music first, if they are not yet: on the test
+   scene Whisper heard every line right from the separated voices, and got several
+   wrong from the mix.
+2. The speech is found from the voices' loudness, and each stretch is transcribed on
+   its own (greedy decoding with Whisper's timestamps, so a stretch with several
+   sentences becomes several lines). Lines the user already placed but left empty are
+   transcribed as they are; lines with text are left alone.
+3. Each sentence is timed again from its words: Whisper's cross-attention, on the
+   "alignment heads" OpenAI lists for each model, shows which part of the audio each
+   word comes from, and a shortest path through it (dynamic time warping) gives each
+   word's start. This is how OpenAI's `word_timestamps` works. On the test clip words
+   start within about 50 ms of the true time.
+4. Quieter voice sounds that are not speech (grunts, gasps, screams) become lines
+   reading "(sound)": on separated voices any sound is someone's voice.
+
+Splitting a line at a word uses step 3 on the line's current text, so it works for
+text the user typed or corrected too.
+
+The models are OpenAI's, from their Hugging Face repositories, pinned to a revision
+and checked by SHA-256: tiny (150 MB), base (290 MB), small (970 MB, the default),
+large-v3-turbo (1.6 GB) and medium (3 GB). Each downloads the first time it is
+chosen. On four CPU cores, small transcribes a 76-second scene in about 80 seconds;
+turbo is about four times slower there, and pays off on a strong CPU or for other
+languages. The host keeps one model loaded.
+
+candle's Whisper does not expose the attention, so `whisper_model.rs` is a copy of
+candle's model with that one change.
 
 ### Site (`web/`, TypeScript and Svelte)
 
@@ -111,6 +145,9 @@ result together afterwards.
 6. **Voice separation.** *Done.*
 7. **Clip editor.** *Done.*
 8. **Scoring and export.** *Done.*
+9. **Transcription and better editing.** Transcribing with a choice of model, word
+   times, splitting lines at a word, a waveform timeline with dragging, undo, keys,
+   cutting and joining clips. *Done.*
 
 All tested end to end in headless Chromium on Linux, with virtual sound cards whose
 microphones hear what the browser plays (`tools/e2e/run.mjs`): takes line up with the
@@ -123,6 +160,8 @@ other.
   macOS builds. Only Chromium on Linux has run it.
 - How calibration feels with a person instead of a loopback.
 - Long clips: everything loads a clip's sound whole, which is fine for a few minutes.
+- Transcribing other languages: the models are multilingual and detect the language,
+  but only English has been tried.
 
 ## Later
 
@@ -131,4 +170,5 @@ other.
 - A certificate without the warning, for hosts with their own domain.
 - Hearing friends' takes of the other characters while recording, instead of the
   original voices.
-- Separation on the GPU.
+- Separation and transcription on the GPU.
+- Telling speakers apart when transcribing, so lines come with a character already.

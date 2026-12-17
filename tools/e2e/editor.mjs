@@ -1,0 +1,175 @@
+// Editor test: transcribe a clip, split a line at a word, undo, merge, drag
+// a line on the timeline, cut a new clip from part of it and join clips, in
+// a headless browser against a real host program.
+//
+//   node tools/e2e/editor.mjs VIDEO MODELS_FOLDER OUTPUT_FOLDER [SPEECH_MODEL] [LINES_JSON]
+//
+// MODELS_FOLDER holds models the host would otherwise download:
+// Kim_Vocal_2.onnx and whisper-<model> folders. SPEECH_MODEL defaults to
+// small. LINES_JSON, if given, is the clip's real lines (as made by
+// tools/make_test_clip.py), to check the transcription against.
+
+import { createRequire } from 'node:module'
+import { spawn } from 'node:child_process'
+import fs from 'node:fs'
+import path from 'node:path'
+import os from 'node:os'
+
+const require = createRequire(import.meta.url)
+const { chromium } = require('playwright')
+
+const [videoFile, modelsDir, outDir, speechModel = 'small', linesFile] = process.argv.slice(2)
+if (!videoFile || !modelsDir || !outDir) {
+  console.error('usage: editor.mjs VIDEO MODELS_FOLDER OUTPUT_FOLDER [SPEECH_MODEL] [LINES_JSON]')
+  process.exit(2)
+}
+const repo = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../..')
+const PORT = 7991
+fs.mkdirSync(outDir, { recursive: true })
+
+const failures = []
+function check(ok, what) {
+  console.log(`${ok ? 'PASS' : 'FAIL'} ${what}`)
+  if (!ok) failures.push(what)
+}
+
+const data = fs.mkdtempSync(path.join(os.tmpdir(), 'opendub-editor-'))
+fs.mkdirSync(path.join(data, 'models'), { recursive: true })
+for (const name of fs.readdirSync(modelsDir)) fs.symlinkSync(path.resolve(modelsDir, name), path.join(data, 'models', name))
+const host = spawn(path.join(repo, 'target/release/opendub'), ['--data', data, '--port', String(PORT)], { stdio: ['ignore', 'inherit', 'inherit'] })
+await new Promise((r) => setTimeout(r, 1000))
+
+const browser = await chromium.launch({
+  channel: 'chromium',
+  proxy: process.env.HTTPS_PROXY ? { server: process.env.HTTPS_PROXY, bypass: 'localhost,127.0.0.1' } : undefined,
+})
+const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1400, height: 900 }, deviceScaleFactor: Number(process.env.SCALE ?? 1) })
+context.setDefaultTimeout(20000)
+const page = await context.newPage()
+page.on('pageerror', (e) => console.log('[page error]', e.message))
+page.on('console', (m) => m.type() === 'error' && console.log('[console]', m.text()))
+const shot = (name) => page.screenshot({ path: path.join(outDir, `${name}.png`) })
+const lines = page.locator('.line')
+
+try {
+  await page.goto(`https://localhost:${PORT}`)
+  await page.getByPlaceholder('Your name').fill('Editor')
+  await page.getByRole('button', { name: 'Join' }).click()
+  await page.locator('input[type=file][accept^="video"]').setInputFiles(videoFile)
+  await page.getByRole('button', { name: 'Choose' }).waitFor({ timeout: 120000 })
+  await page.getByRole('button', { name: 'Edit' }).first().click()
+
+  // Transcribing: separates the voices first, then writes the lines.
+  await page.locator('select[title="Speech model"]').selectOption(speechModel)
+  const started = Date.now()
+  await page.getByRole('button', { name: 'Transcribe' }).click()
+  await page.locator('.notice').filter({ hasText: /Added|No new speech/ }).waitFor({ timeout: 20 * 60000 })
+  const count = await lines.count()
+  console.log(`transcribed in ${((Date.now() - started) / 1000).toFixed(0)} s: ${count} lines`)
+  const texts = await lines.locator('textarea').evaluateAll((els) => els.map((e) => e.value))
+  for (const t of texts) console.log(`  ${t}`)
+  check(count > 0, 'transcribing adds lines')
+  if (linesFile) {
+    const truth = JSON.parse(fs.readFileSync(linesFile, 'utf8')).lines
+    const words = (s) => s.toLowerCase().replace(/[^a-z' ]/g, ' ').split(/\s+/).filter(Boolean)
+    const heard = new Set(words(texts.join(' ')))
+    const real = truth.flatMap((l) => words(l.text))
+    const hit = real.filter((w) => heard.has(w)).length / real.length
+    check(hit >= 0.85, `the transcript has the clip's words (${Math.round(hit * 100)}%)`)
+  }
+  await shot('1-transcribed')
+
+  // Splitting a line at a word.
+  let target = -1
+  for (let i = 0; i < count; i++) {
+    if ((await lines.nth(i).locator('textarea').inputValue()).split(/\s+/).length >= 4) {
+      target = i
+      break
+    }
+  }
+  check(target >= 0, 'a line has four words or more')
+  const line = lines.nth(target)
+  const before = await line.locator('textarea').inputValue()
+  await line.getByRole('button', { name: 'Split at a word' }).click()
+  await line.locator('.words').waitFor({ timeout: 120000 })
+  await shot('2-words')
+  const splitter = line.locator('.splitter').nth(1)
+  const at = Number((await splitter.getAttribute('title')).match(/(\d+):(\d+\.\d+)/).slice(1).reduce((m, s) => m * 60 + Number(s), 0))
+  await splitter.click()
+  check((await lines.count()) === count + 1, 'splitting at a word makes two lines')
+  const second = lines.nth(target + 1)
+  const secondStart = Number(await second.locator('input[type=number]').first().inputValue())
+  check(Math.abs(secondStart - at) < 0.02, `the new line starts where its first word is spoken (${secondStart} s)`)
+  const firstText = await lines.nth(target).locator('textarea').inputValue()
+  const secondText = await second.locator('textarea').inputValue()
+  console.log(`  split: "${firstText}" | "${secondText}"`)
+  check(firstText.split(/\s+/).length === 2 && `${firstText} ${secondText}`.split(/\s+/).length === before.split(/\s+/).length, 'the text is split at that word')
+  await shot('3-split')
+
+  // Undo and redo (after a pause, so the split is recorded).
+  await page.waitForTimeout(500)
+  await page.locator('body').click({ position: { x: 5, y: 5 } })
+  await page.keyboard.press('Control+z')
+  check((await lines.count()) === count, 'undo takes the split back')
+  await page.keyboard.press('Control+y')
+  check((await lines.count()) === count + 1, 'redo splits again')
+
+  // Merging it back.
+  await lines.nth(target).getByRole('button', { name: 'Merge ↓' }).click()
+  check((await lines.count()) === count, 'merging joins the two lines')
+  check((await lines.nth(target).locator('textarea').inputValue()).split(/\s+/).length === before.split(/\s+/).length, 'merged text has every word')
+
+  // Dragging a line on the timeline.
+  const bar = page.locator('.bar').first()
+  const startBefore = Number(await lines.first().locator('input[type=number]').first().inputValue())
+  const box = await bar.boundingBox()
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(box.x + box.width / 2 + 40, box.y + box.height / 2, { steps: 5 })
+  await page.mouse.up()
+  const startAfter = Number(await lines.first().locator('input[type=number]').first().inputValue())
+  check(startAfter > startBefore, `dragging a line moves it (${startBefore} → ${startAfter} s)`)
+  await page.keyboard.press('Control+z')
+
+  await page.getByRole('button', { name: 'Save', exact: true }).click()
+  await page.getByRole('button', { name: 'Saved' }).waitFor()
+
+  // A new clip from part of this one, marked with I and O.
+  const video = page.locator('.editor video')
+  const duration = await video.evaluate((v) =>
+    v.readyState >= 1 ? v.duration : new Promise((r) => v.addEventListener('loadedmetadata', () => r(v.duration), { once: true })),
+  )
+  const seekTo = (t) => video.evaluate((v, t) => new Promise((r) => { v.onseeked = r; v.currentTime = t }), t)
+  await seekTo(duration * 0.1)
+  await page.keyboard.press('i')
+  await seekTo(duration * 0.6)
+  await page.keyboard.press('o')
+  await shot('4-range')
+  await page.getByRole('button', { name: 'New clip from in–out' }).click()
+  await page.locator('.notice').filter({ hasText: 'new clip' }).waitFor()
+  await page.getByRole('button', { name: '← Back' }).click()
+  await page.getByRole('button', { name: 'Choose' }).nth(1).waitFor({ timeout: 120000 })
+  check(true, 'a new clip is cut from in to out')
+
+  // Joining the two clips.
+  await page.getByRole('button', { name: 'Join clips' }).click()
+  const picks = page.locator('.pick')
+  await picks.nth(1).click()
+  await picks.nth(0).click()
+  await page.getByRole('button', { name: /^Join 2 clips/ }).click()
+  await page.getByRole('button', { name: 'Choose' }).nth(2).waitFor({ timeout: 240000 })
+  const clips = await page.locator('.clip').allInnerTexts()
+  console.log(clips.map((c) => c.split('\n').slice(0, 2).join(' ')).join('\n'))
+  check(clips.length === 3 && clips.some((c) => c.includes(' + ')), 'two clips join into a third')
+  await shot('5-library')
+} catch (e) {
+  console.log('error:', e)
+  failures.push(String(e))
+  await shot('error').catch(() => {})
+} finally {
+  await browser.close()
+  host.kill()
+}
+
+console.log(failures.length ? `${failures.length} failed` : 'all passed')
+process.exit(failures.length ? 1 : 0)

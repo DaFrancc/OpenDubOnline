@@ -35,6 +35,30 @@
     packageInput.value = ''
   }
 
+  // Joining: clips picked in order, then joined into a new clip.
+  let joining = $state(false)
+  let picked = $state<string[]>([])
+  let joinTitle = $state('')
+
+  function pick(id: string) {
+    picked = picked.includes(id) ? picked.filter((p) => p !== id) : [...picked, id]
+  }
+
+  async function join() {
+    const response = await fetch('/api/join', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ clips: picked, title: joinTitle }),
+    })
+    if (!response.ok) {
+      net.showError(await response.text())
+      return
+    }
+    joining = false
+    picked = []
+    joinTitle = ''
+  }
+
   function remove(id: string, title: string) {
     if (confirm(`Delete "${title}" and its takes?`)) net.send({ type: 'delete_clip', clip: id })
   }
@@ -46,8 +70,21 @@
     <div class="row">
       <button class="primary" onclick={() => videoInput.click()}>Import video</button>
       <button onclick={() => packageInput.click()}>Open .odub</button>
+      {#if net.state!.clips.length > 1}
+        <button class:active={joining} onclick={() => ((joining = !joining), (picked = []))}>Join clips</button>
+      {/if}
     </div>
   </div>
+  {#if joining}
+    <div class="panel-2 stack join">
+      <p class="small">Pick the clips in the order they should play. Their lines, cuts and characters come along; characters with the same name become one.</p>
+      <div class="row">
+        <input class="grow" placeholder="Title (optional)" maxlength="100" bind:value={joinTitle} />
+        <button class="primary" disabled={picked.length < 2} onclick={join}>Join {picked.length || ''} clips</button>
+        <button onclick={() => ((joining = false), (picked = []))}>Cancel</button>
+      </div>
+    </div>
+  {/if}
   <input type="file" accept="video/*,.mkv,.mov,.avi,.webm" hidden bind:this={videoInput} onchange={importVideo} />
   <input type="file" accept=".odub,application/zip" hidden bind:this={packageInput} onchange={openPackage} />
 
@@ -65,6 +102,11 @@
   {#each net.state!.clips as clip (clip.id)}
     {@const chosen = net.state!.clip === clip.id}
     <div class="clip" class:chosen>
+      {#if joining && clip.status.state === 'ready'}
+        <button class="pick" class:on={picked.includes(clip.id)} onclick={() => pick(clip.id)} title="Pick for joining">
+          {picked.includes(clip.id) ? picked.indexOf(clip.id) + 1 : ''}
+        </button>
+      {/if}
       {#if clip.status.state === 'ready'}
         <img src={clipFile(clip.id, 'poster.jpg', clip.revision)} alt="" />
       {:else}
@@ -131,6 +173,31 @@
     border-radius: 6px;
     background: #000;
     flex: none;
+  }
+  .pick {
+    flex: none;
+    align-self: center;
+    width: 2rem;
+    height: 2rem;
+    padding: 0;
+    justify-content: center;
+    border-radius: 50%;
+  }
+  .pick.on {
+    background: var(--accent);
+    border-color: var(--accent);
+  }
+  .join {
+    padding: 0.6rem;
+    border-radius: 10px;
+    border: 1px solid var(--accent);
+  }
+  .grow {
+    flex: 1;
+    min-width: 8rem;
+  }
+  button.active {
+    border-color: var(--accent);
   }
   .info {
     flex: 1;

@@ -130,7 +130,7 @@ try {
   await hostPage.getByRole('button', { name: 'Edit' }).first().click()
   await hostPage.getByRole('button', { name: 'Separate voices' }).click()
   await hostPage.getByText('voices separated').waitFor({ timeout: 240000 })
-  await hostPage.getByRole('button', { name: 'Find lines automatically' }).click()
+  await hostPage.getByRole('button', { name: 'Only find where people speak' }).click()
   await hostPage.locator('.line').first().waitFor()
   const found = await hostPage.locator('.line').count()
   check(found >= 4 && found <= 6, `finding lines finds the speech (${found} lines; the clip has 4, one with a pause)`)
@@ -156,7 +156,7 @@ try {
     await hostPage.getByRole('button', { name: 'Take picture' }).click()
     await hostPage.waitForTimeout(500)
   }
-  await hostPage.getByRole('button', { name: 'Mark a cut here' }).click()
+  await hostPage.getByRole('button', { name: 'Mark a cut', exact: true }).click()
   await shot(hostPage, '2-editor')
   await hostPage.getByRole('button', { name: 'Save', exact: true }).click()
   await hostPage.getByRole('button', { name: 'Saved' }).waitFor()

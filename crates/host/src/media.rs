@@ -67,11 +67,13 @@ pub struct Probe {
     pub duration: f64,
     pub has_video: bool,
     pub has_audio: bool,
+    pub width: u32,
+    pub height: u32,
 }
 
 pub async fn probe(path: &Path) -> Result<Probe> {
     let output = Command::new(tool("ffprobe"))
-        .args(["-v", "error", "-show_entries", "format=duration:stream=codec_type", "-of", "json"])
+        .args(["-v", "error", "-show_entries", "format=duration:stream=codec_type,width,height", "-of", "json"])
         .arg(path)
         .output()
         .await
@@ -83,7 +85,15 @@ pub async fn probe(path: &Path) -> Result<Probe> {
     let streams = json["streams"].as_array().cloned().unwrap_or_default();
     let has = |kind: &str| streams.iter().any(|s| s["codec_type"] == kind);
     let duration = json["format"]["duration"].as_str().and_then(|d| d.parse().ok()).unwrap_or(0.0);
-    Ok(Probe { duration, has_video: has("video"), has_audio: has("audio") })
+    let video = streams.iter().find(|s| s["codec_type"] == "video");
+    let size = |key: &str| video.and_then(|v| v[key].as_u64()).unwrap_or(0) as u32;
+    Ok(Probe {
+        duration,
+        has_video: has("video"),
+        has_audio: has("audio"),
+        width: size("width"),
+        height: size("height"),
+    })
 }
 
 fn s(v: impl ToString) -> String {
@@ -131,26 +141,168 @@ pub async fn convert(source: &Path, dir: &Path, probe: &Probe, mut progress: imp
     ]);
     ffmpeg(&args, Some(probe.duration), &mut progress).await?;
     if probe.has_audio {
-        ffmpeg(&[s("-i"), p(&video), s("-vn"), s("-c:a"), s("copy"), p(&dir.join("audio.m4a"))], None, |_| {}).await?;
-        ffmpeg(
-            &[
-                s("-i"),
-                p(&video),
-                s("-vn"),
-                s("-ac"),
-                s("2"),
-                s("-ar"),
-                s("44100"),
-                s("-c:a"),
-                s("pcm_s16le"),
-                p(&dir.join("original.wav")),
-            ],
-            None,
-            |_| {},
-        )
-        .await?;
+        audio_files(dir).await?;
     }
     poster(dir, probe.duration).await
+}
+
+/// audio.m4a and original.wav, from the clip's video.mp4.
+async fn audio_files(dir: &Path) -> Result<()> {
+    let video = dir.join("video.mp4");
+    ffmpeg(&[s("-i"), p(&video), s("-vn"), s("-c:a"), s("copy"), p(&dir.join("audio.m4a"))], None, |_| {}).await?;
+    let wav = [s("-ac"), s("2"), s("-ar"), s("44100"), s("-c:a"), s("pcm_s16le")];
+    let mut args = vec![s("-i"), p(&video), s("-vn")];
+    args.extend(wav);
+    args.push(p(&dir.join("original.wav")));
+    ffmpeg(&args, None, |_| {}).await
+}
+
+/// Makes a clip folder `to` from the part of clip folder `from` between
+/// `start` and `end` seconds. The picture is encoded again so the cut is
+/// exact to the frame.
+pub async fn cut(
+    from: &Path,
+    to: &Path,
+    start: f64,
+    end: f64,
+    has_audio: bool,
+    separated: bool,
+    mut progress: impl FnMut(f32),
+) -> Result<()> {
+    let (ss, t) = (format!("{start:.3}"), format!("{:.3}", end - start));
+    let mut args =
+        vec![s("-ss"), ss.clone(), s("-i"), p(&from.join("video.mp4")), s("-t"), t.clone(), s("-map"), s("0:v:0")];
+    if has_audio {
+        args.extend([s("-map"), s("0:a:0"), s("-c:a"), s("aac"), s("-b:a"), s("192k")]);
+    }
+    args.extend([
+        s("-c:v"),
+        s("libx264"),
+        s("-preset"),
+        s("veryfast"),
+        s("-crf"),
+        s("22"),
+        s("-pix_fmt"),
+        s("yuv420p"),
+        s("-movflags"),
+        s("+faststart"),
+        p(&to.join("video.mp4")),
+    ]);
+    ffmpeg(&args, Some(end - start), &mut progress).await?;
+    if has_audio {
+        audio_files(to).await?;
+    }
+    if separated {
+        for name in ["voices", "background"] {
+            let wav = to.join(format!("{name}.wav"));
+            let input = from.join(format!("{name}.wav"));
+            ffmpeg(
+                &[s("-ss"), ss.clone(), s("-i"), p(&input), s("-t"), t.clone(), s("-c:a"), s("pcm_s16le"), p(&wav)],
+                None,
+                |_| {},
+            )
+            .await?;
+            encode_m4a(&wav, &to.join(format!("{name}.m4a"))).await?;
+        }
+    }
+    poster(to, end - start).await
+}
+
+/// One clip to join: its folder, length and whether it has sound.
+pub struct JoinPart {
+    pub dir: PathBuf,
+    pub duration: f64,
+    pub has_audio: bool,
+}
+
+/// Makes clip folder `to` from clips played one after another. Pictures are
+/// fitted to the first clip's size; clips without sound get silence. The
+/// separated voices are joined too when every clip has them.
+pub async fn join(parts: &[JoinPart], to: &Path, separated: bool, mut progress: impl FnMut(f32)) -> Result<()> {
+    let first = probe(&parts[0].dir.join("video.mp4")).await?;
+    let (w, h) = (first.width.max(2) / 2 * 2, first.height.max(2) / 2 * 2);
+    let any_audio = parts.iter().any(|p| p.has_audio);
+    let mut args = Vec::new();
+    for part in parts {
+        args.extend([s("-i"), p(&part.dir.join("video.mp4"))]);
+    }
+    let mut graph = String::new();
+    let mut inputs = String::new();
+    for (i, part) in parts.iter().enumerate() {
+        graph += &format!(
+            "[{i}:v]scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,\
+             format=yuv420p,trim=0:{d:.3},setpts=PTS-STARTPTS[v{i}];",
+            d = part.duration
+        );
+        inputs += &format!("[v{i}]");
+        if any_audio {
+            graph += &audio_part(&format!("{i}:a"), part.has_audio, part.duration, &format!("a{i}"));
+            inputs += &format!("[a{i}]");
+        }
+    }
+    graph +=
+        &format!("{inputs}concat=n={}:v=1:a={}[v]{}", parts.len(), any_audio as u8, if any_audio { "[a]" } else { "" });
+    args.extend([s("-filter_complex"), graph, s("-map"), s("[v]")]);
+    if any_audio {
+        args.extend([s("-map"), s("[a]"), s("-c:a"), s("aac"), s("-b:a"), s("192k")]);
+    }
+    args.extend([
+        s("-c:v"),
+        s("libx264"),
+        s("-preset"),
+        s("veryfast"),
+        s("-crf"),
+        s("22"),
+        s("-movflags"),
+        s("+faststart"),
+        p(&to.join("video.mp4")),
+    ]);
+    let total: f64 = parts.iter().map(|p| p.duration).sum();
+    ffmpeg(&args, Some(total), &mut progress).await?;
+    if any_audio {
+        audio_files(to).await?;
+    }
+    if separated {
+        for name in ["voices", "background"] {
+            let mut args = Vec::new();
+            let mut graph = String::new();
+            let mut inputs = String::new();
+            for (i, part) in parts.iter().enumerate() {
+                args.extend([s("-i"), p(&part.dir.join(format!("{name}.wav")))]);
+                graph += &audio_part(&format!("{i}:a"), true, part.duration, &format!("a{i}"));
+                inputs += &format!("[a{i}]");
+            }
+            graph += &format!("{inputs}concat=n={}:v=0:a=1[a]", parts.len());
+            let wav = to.join(format!("{name}.wav"));
+            args.extend([s("-filter_complex"), graph, s("-map"), s("[a]"), s("-c:a"), s("pcm_s16le"), p(&wav)]);
+            ffmpeg(&args, None, |_| {}).await?;
+            encode_m4a(&wav, &to.join(format!("{name}.m4a"))).await?;
+        }
+    }
+    poster(to, total).await
+}
+
+/// A filter making one clip's sound exactly `duration` long, 44.1 kHz stereo
+/// (or silence, for a clip without sound), labelled `out`.
+fn audio_part(input: &str, has_audio: bool, duration: f64, out: &str) -> String {
+    if has_audio {
+        format!(
+            "[{input}]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,apad,\
+             atrim=0:{duration:.3},asetpts=PTS-STARTPTS[{out}];"
+        )
+    } else {
+        format!("aevalsrc=0|0:c=stereo:s=44100:d={duration:.3},aformat=sample_fmts=fltp[{out}];")
+    }
+}
+
+/// 16 kHz mono, as the speech model wants.
+pub async fn speech_wav(input: &Path, out: &Path) -> Result<()> {
+    ffmpeg(
+        &[s("-i"), p(input), s("-ac"), s("1"), s("-ar"), s("16000"), s("-c:a"), s("pcm_s16le"), p(out)],
+        None,
+        |_| {},
+    )
+    .await
 }
 
 pub async fn poster(dir: &Path, duration: f64) -> Result<()> {

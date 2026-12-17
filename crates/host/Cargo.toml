@@ -11,6 +11,10 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow = "1"
+# Whisper, for transcribing lines. Pure Rust, so nothing extra to install to build.
+candle-core = "0.11"
+candle-nn = "0.11"
+candle-transformers = "0.11"
 axum = { version = "0.8", features = ["ws"] }
 axum-server = { version = "0.7", features = ["tls-rustls"] }
 clap = { version = "4", features = ["derive", "env"] }
@@ -35,3 +39,4 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 ts-rs = "12"
 ureq = { version = "3", features = ["platform-verifier"] }
 zip = { version = "9", default-features = false, features = ["deflate"] }
+tokenizers = { version = "0.22", default-features = false, features = ["fancy-regex"] }

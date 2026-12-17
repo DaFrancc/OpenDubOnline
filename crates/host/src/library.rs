@@ -101,17 +101,41 @@ pub fn validate(m: &Manifest) -> Result<()> {
 
 /// Makes sure the voice separation model is in `path`, downloading it if not.
 /// `progress` is called with the fraction downloaded.
-pub fn ensure_model(path: &Path, mut progress: impl FnMut(f32)) -> Result<()> {
-    use crate::separate::{MODEL_SHA256, MODEL_URL};
+pub fn ensure_model(path: &Path, progress: impl FnMut(f32)) -> Result<()> {
+    download(crate::separate::MODEL_URL, crate::separate::MODEL_SHA256, path, progress)
+}
+
+/// Downloads a speech model's files, if they are not there yet.
+pub fn ensure_speech_model(
+    model: &crate::transcribe::SpeechModel,
+    models: &Path,
+    mut progress: impl FnMut(f32),
+) -> Result<()> {
+    let dir = model.dir(models);
+    std::fs::create_dir_all(&dir)?;
+    // Progress by bytes: the weights are nearly all of it.
+    for (name, url, sha) in model.files() {
+        let big = name.ends_with(".safetensors");
+        download(&url, sha, &dir.join(name), |p| {
+            if big {
+                progress(p)
+            }
+        })?;
+    }
+    Ok(())
+}
+
+/// Downloads `url` to `path`, unless it is there already, and checks it.
+fn download(url: &str, sha256: &str, path: &Path, mut progress: impl FnMut(f32)) -> Result<()> {
     if path.exists() {
         return Ok(());
     }
-    tracing::info!("downloading the voice model from {MODEL_URL}");
+    tracing::info!("downloading {url}");
     // The system's certificates, so downloads work behind proxies that the
     // system trusts (antivirus, company networks).
     let tls = ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
     let agent: ureq::Agent = ureq::Agent::config_builder().tls_config(tls).build().into();
-    let response = agent.get(MODEL_URL).call().context("download the voice model")?;
+    let response = agent.get(url).call().context("download a model")?;
     let total: Option<u64> =
         response.headers().get("content-length").and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok());
     let mut reader = response.into_body().into_with_config().limit(u64::MAX).reader();
@@ -121,7 +145,7 @@ pub fn ensure_model(path: &Path, mut progress: impl FnMut(f32)) -> Result<()> {
     let mut buf = vec![0u8; 1 << 16];
     let mut done = 0u64;
     loop {
-        let n = reader.read(&mut buf).context("download the voice model")?;
+        let n = reader.read(&mut buf).context("download a model")?;
         if n == 0 {
             break;
         }
@@ -135,9 +159,9 @@ pub fn ensure_model(path: &Path, mut progress: impl FnMut(f32)) -> Result<()> {
     file.flush()?;
     drop(file);
     let hash: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    if hash != MODEL_SHA256 {
+    if hash != sha256 {
         let _ = std::fs::remove_file(&part);
-        bail!("the downloaded voice model is not the expected file");
+        bail!("the downloaded model is not the expected file ({url})");
     }
     std::fs::rename(&part, path)?;
     Ok(())

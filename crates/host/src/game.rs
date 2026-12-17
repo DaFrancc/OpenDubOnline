@@ -83,8 +83,11 @@ pub struct Game {
     pub paths: Paths,
     inner: Mutex<Inner>,
     state_tx: watch::Sender<Arc<GameState>>,
-    /// One voice separation at a time: it uses every core.
-    separating: tokio::sync::Mutex<()>,
+    /// One heavy job at a time (voice separation, transcription): each uses
+    /// every core.
+    heavy: tokio::sync::Mutex<()>,
+    /// The speech model last used, by id: one is kept loaded.
+    speech: Mutex<Option<(String, crate::transcribe::Transcriber)>>,
     /// One export at a time.
     exporting: tokio::sync::Mutex<()>,
 }
@@ -135,7 +138,8 @@ impl Game {
                 exported: 0,
             }),
             state_tx,
-            separating: tokio::sync::Mutex::new(()),
+            heavy: tokio::sync::Mutex::new(()),
+            speech: Mutex::new(None),
             exporting: tokio::sync::Mutex::new(()),
         }))
     }
@@ -386,7 +390,7 @@ impl Game {
         Ok(())
     }
 
-    fn delete_clip(&self, clip: &str) -> Reply {
+    pub fn delete_clip(&self, clip: &str) -> Reply {
         self.update(|g| {
             if g.state.clip.as_deref() == Some(clip) && g.state.phase != Phase::Lobby {
                 return Err("this clip is being played".to_string());
@@ -533,7 +537,7 @@ impl Game {
         self.set_status(&clip, ClipStatus::Working { task: "Waiting to separate voices".into(), progress: 0.0 });
         let game = self.clone();
         tokio::spawn(async move {
-            let _turn = game.separating.lock().await;
+            let _turn = game.heavy.lock().await;
             let result = game.separate(&clip).await;
             game.finish_job(&clip, result);
         });
@@ -690,6 +694,402 @@ impl Game {
         Ok(score::find_speech(&Audio::read(&file)?))
     }
 
+    /// The clip's speech loudness, 100 values a second from 0 to 1, for
+    /// drawing on the editor's timeline.
+    pub fn waveform(&self, clip: &str) -> Result<Vec<f32>> {
+        let manifest = self.manifest(clip).ok_or_else(|| anyhow!("there is no such clip"))?;
+        if !manifest.has_audio {
+            return Ok(Vec::new());
+        }
+        let dir = self.paths.clip(clip);
+        let file = if manifest.separated { dir.join("voices.wav") } else { dir.join("original.wav") };
+        let audio = Audio::read(&file)?;
+        Ok(audio.envelope(0.0, audio.length()).into_iter().map(|v| (v * 100.0).round() / 100.0).collect())
+    }
+
+    fn busy(&self, clip: &str) -> bool {
+        self.read(|g| g.state.clips.iter().any(|c| c.id == clip && matches!(c.status, ClipStatus::Working { .. })))
+    }
+
+    // Transcription.
+
+    /// Puts words to the clip's speech. `lines` are the editor's lines: those
+    /// without text are transcribed as they are, and speech outside every
+    /// line becomes new lines. Lines with text are left alone.
+    pub async fn transcribe(
+        self: &Arc<Self>,
+        clip: &str,
+        lines: Vec<Line>,
+        model: &str,
+    ) -> Result<Vec<TranscriptLine>> {
+        let model = crate::transcribe::model(model).ok_or_else(|| anyhow!("there is no such speech model"))?;
+        let manifest = self.manifest(clip).ok_or_else(|| anyhow!("there is no such clip"))?;
+        if !manifest.has_audio {
+            bail!("this clip has no sound");
+        }
+        if self.busy(clip) {
+            bail!("this clip is busy");
+        }
+        let task = |t: &str, p: f32| ClipStatus::Working { task: t.into(), progress: p };
+        self.set_status(clip, task("Waiting to transcribe", 0.0));
+        let _turn = self.heavy.lock().await;
+        // Whisper hears far better without the music: separate first.
+        let result = async {
+            let manifest = if manifest.separated {
+                manifest
+            } else {
+                self.separate(clip).await.context("separate the voices before transcribing")?;
+                self.manifest(clip).ok_or_else(|| anyhow!("the clip was deleted"))?
+            };
+            self.run_transcription(clip, &manifest, lines, model).await
+        }
+        .await;
+        self.set_status(clip, ClipStatus::Ready);
+        if let Err(e) = &result {
+            tracing::warn!("clip {clip}: transcription failed: {e:#}");
+        }
+        result
+    }
+
+    async fn run_transcription(
+        self: &Arc<Self>,
+        clip: &str,
+        manifest: &Manifest,
+        lines: Vec<Line>,
+        model: &'static crate::transcribe::SpeechModel,
+    ) -> Result<Vec<TranscriptLine>> {
+        self.load_speech_model(clip, model).await?;
+        let (source, speech) = self.speech_audio(clip, manifest).await?;
+        let (game, id, separated) = (self.clone(), clip.to_string(), manifest.separated);
+        tokio::task::spawn_blocking(move || -> Result<Vec<TranscriptLine>> {
+            game.set_status(&id, ClipStatus::Working { task: "Transcribing".into(), progress: 0.0 });
+            let voices = Audio::read(&source)?;
+            let found = score::find_speech(&voices);
+            // Grunts, gasps and screams Whisper has no words for.
+            let sounds: Vec<Segment> = if separated {
+                score::find_sounds(&voices)
+                    .into_iter()
+                    .filter(|s| {
+                        !found
+                            .iter()
+                            .cloned()
+                            .chain(lines.iter().map(Line::span))
+                            .any(|o| o.start < s.end && o.end > s.start)
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let audio = Audio::read(&speech)?;
+            let empty: Vec<&Line> = lines.iter().filter(|l| l.text.trim().is_empty() && l.end > l.start).collect();
+            let mut windows: Vec<(Option<String>, crate::transcribe::Window)> = empty
+                .iter()
+                .map(|l| (Some(l.id.clone()), crate::transcribe::Window { start: l.start, end: l.end, split: false }))
+                .collect();
+            for s in found {
+                if !lines.iter().any(|l| l.start < s.end && l.end > s.start) {
+                    windows.push((None, crate::transcribe::Window { start: s.start, end: s.end, split: true }));
+                }
+            }
+            windows.sort_by(|a, b| a.1.start.total_cmp(&b.1.start));
+            let only: Vec<_> = windows.iter().map(|(_, w)| w.clone()).collect();
+            let mut loaded = game.speech.lock().unwrap();
+            let (_, transcriber) = loaded.as_mut().ok_or_else(|| anyhow!("the speech model is not loaded"))?;
+            let heard = crate::transcribe::transcribe_windows(transcriber, &audio.samples, &only, |p| {
+                game.set_status(&id, ClipStatus::Working { task: "Transcribing".into(), progress: p });
+            })?;
+            let mut out: Vec<TranscriptLine> = Vec::new();
+            for ((line, window), heard) in windows.into_iter().zip(heard) {
+                if heard.is_empty() && line.is_none() && separated {
+                    out.push(sound_line(window.start, window.end));
+                }
+                out.extend(heard.into_iter().map(|h| TranscriptLine {
+                    line: line.clone(),
+                    start: h.start,
+                    end: h.end,
+                    text: h.text,
+                }));
+            }
+            out.extend(sounds.iter().map(|s| sound_line(s.start, s.end)));
+            out.sort_by(|a, b| a.start.total_cmp(&b.start));
+            Ok(out)
+        })
+        .await?
+    }
+
+    /// Downloads a speech model if needed, and loads it unless it is the
+    /// one loaded already.
+    async fn load_speech_model(
+        self: &Arc<Self>,
+        clip: &str,
+        model: &'static crate::transcribe::SpeechModel,
+    ) -> Result<()> {
+        let (game, id) = (self.clone(), clip.to_string());
+        tokio::task::spawn_blocking(move || -> Result<()> {
+            let mut loaded = game.speech.lock().unwrap();
+            if loaded.as_ref().is_some_and(|(m, _)| m == model.id) {
+                return Ok(());
+            }
+            *loaded = None; // free the old one first
+            let models = &game.paths.models;
+            if !model.downloaded(models) {
+                let task = format!("Downloading the {} speech model", model.name.to_lowercase());
+                library::ensure_speech_model(model, models, |p| {
+                    game.set_status(&id, ClipStatus::Working { task: task.clone(), progress: p });
+                })?;
+            }
+            game.set_status(&id, ClipStatus::Working { task: "Loading the speech model".into(), progress: 0.0 });
+            *loaded = Some((model.id.to_string(), crate::transcribe::Transcriber::load(&model.dir(models))?));
+            Ok(())
+        })
+        .await?
+    }
+
+    /// The speech models, and which are downloaded.
+    pub fn speech_models(&self) -> Vec<SpeechModelInfo> {
+        crate::transcribe::MODELS
+            .iter()
+            .map(|m| SpeechModelInfo {
+                id: m.id.into(),
+                name: m.name.into(),
+                note: m.note.into(),
+                size_mb: m.size_mb,
+                downloaded: m.downloaded(&self.paths.models),
+                recommended: m.id == crate::transcribe::DEFAULT_MODEL,
+            })
+            .collect()
+    }
+
+    /// The clip's voices (or sound) as 16 kHz mono for the speech model,
+    /// made once. Returns the source and the 16 kHz file.
+    async fn speech_audio(&self, clip: &str, manifest: &Manifest) -> Result<(PathBuf, PathBuf)> {
+        let dir = self.paths.clip(clip);
+        let name = if manifest.separated { "voices" } else { "original" };
+        let (source, speech) = (dir.join(format!("{name}.wav")), dir.join(format!("speech-{name}.wav")));
+        if !speech.exists() {
+            let part = dir.join(format!("speech-{name}.part.wav"));
+            media::speech_wav(&source, &part).await?;
+            std::fs::rename(&part, &speech)?;
+        }
+        Ok((source, speech))
+    }
+
+    /// When each word of `text` is spoken between `start` and `end` in the
+    /// clip, so a line can be split at a word.
+    pub async fn word_times(
+        self: &Arc<Self>,
+        clip: &str,
+        start: f64,
+        end: f64,
+        text: String,
+        model: &str,
+    ) -> Result<Vec<crate::transcribe::Word>> {
+        let model = crate::transcribe::model(model).ok_or_else(|| anyhow!("there is no such speech model"))?;
+        let manifest = self.manifest(clip).ok_or_else(|| anyhow!("there is no such clip"))?;
+        if !manifest.has_audio {
+            bail!("this clip has no sound");
+        }
+        if !(start.is_finite() && end.is_finite() && end > start) || end - start > 29.0 {
+            bail!("lines must be under 29 seconds to time their words");
+        }
+        if self.busy(clip) {
+            bail!("this clip is busy");
+        }
+        let _turn = self.heavy.lock().await;
+        self.load_speech_model(clip, model).await?;
+        self.set_status(clip, ClipStatus::Ready);
+        let (_, speech) = self.speech_audio(clip, &manifest).await?;
+        let game = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let audio = Audio::read(&speech)?;
+            // A little room either side, as a line's edges are rough.
+            let from = (start - 0.3).max(0.0);
+            let rate = audio.rate as f64;
+            let a = ((from * rate) as usize).min(audio.samples.len());
+            let b = (((end + 0.3) * rate) as usize).clamp(a, audio.samples.len());
+            let mut loaded = game.speech.lock().unwrap();
+            let (_, transcriber) = loaded.as_mut().ok_or_else(|| anyhow!("the speech model is not loaded"))?;
+            let words = transcriber.word_times(&audio.samples[a..b], &text)?;
+            let round = |t: f64| (t * 100.0).round() / 100.0;
+            Ok(words
+                .into_iter()
+                .map(|w| crate::transcribe::Word {
+                    start: round((from + w.start).clamp(start - 0.3, end)),
+                    end: round((from + w.end).clamp(start - 0.3, end + 0.3)),
+                    ..w
+                })
+                .collect())
+        })
+        .await?
+    }
+
+    // Cutting clips.
+
+    /// Makes a new clip from each part of a clip, with its lines, cuts and
+    /// characters. Returns the new clips' ids; the work goes on in the
+    /// background.
+    pub fn cut_clip(self: &Arc<Self>, clip: &str, request: CutRequest) -> Result<Vec<String>> {
+        let current = self.manifest(clip).ok_or_else(|| anyhow!("there is no such clip"))?;
+        if self.busy(clip) {
+            bail!("this clip is busy");
+        }
+        let mut manifest = request.manifest;
+        manifest.duration = current.duration;
+        manifest.has_audio = current.has_audio;
+        manifest.separated = current.separated;
+        library::validate(&manifest)?;
+        if request.parts.is_empty() || request.parts.len() > 20 {
+            bail!("choose 1 to 20 parts");
+        }
+        let mut parts = Vec::new();
+        for part in request.parts {
+            let (start, end) = (part.start.max(0.0), part.end.min(current.duration));
+            if !(start.is_finite() && end.is_finite() && end - start >= 0.5) {
+                bail!("each part must be at least half a second long");
+            }
+            let mut m = part_manifest(&manifest, start, end);
+            m.title = part.title.trim().chars().take(100).collect();
+            if m.title.is_empty() {
+                m.title = manifest.title.clone();
+            }
+            parts.push((new_id(), start, end, m));
+        }
+        let ids: Vec<String> = parts.iter().map(|(id, ..)| id.clone()).collect();
+        self.update(|g| {
+            for (id, _, _, m) in &parts {
+                let status = ClipStatus::Working { task: "Waiting to cut".into(), progress: 0.0 };
+                g.state.clips.push(summary(id, m, status, 0));
+            }
+        });
+        let (game, source) = (self.clone(), clip.to_string());
+        tokio::spawn(async move {
+            let mut all_done = true;
+            for (id, start, end, m) in parts {
+                let result = game.cut_part(&source, &id, start, end, m).await;
+                all_done &= result.is_ok();
+                if result.is_err() {
+                    let _ = std::fs::remove_dir_all(game.paths.clip(&id));
+                }
+                game.finish_job(&id, result);
+            }
+            if request.replace
+                && all_done
+                && let Err(e) = game.delete_clip(&source)
+            {
+                tracing::warn!("could not remove {source} after cutting it: {e}");
+            }
+        });
+        Ok(ids)
+    }
+
+    async fn cut_part(&self, source: &str, id: &str, start: f64, end: f64, mut m: Manifest) -> Result<()> {
+        let (from, to) = (self.paths.clip(source), self.paths.clip(id));
+        std::fs::create_dir_all(&to)?;
+        let mut last = 0.0;
+        media::cut(&from, &to, start, end, m.has_audio, m.separated, |p| {
+            if p - last >= 0.01 {
+                last = p;
+                self.set_status(id, ClipStatus::Working { task: "Cutting".into(), progress: p });
+            }
+        })
+        .await?;
+        if from.join("stills").is_dir() {
+            std::fs::create_dir_all(to.join("stills"))?;
+            for c in &m.characters {
+                if let Some(still) = &c.still {
+                    let _ = std::fs::copy(from.join("stills").join(still), to.join("stills").join(still));
+                }
+            }
+        }
+        if let Ok(probe) = media::probe(&to.join("video.mp4")).await {
+            m.duration = probe.duration;
+        }
+        library::write_manifest(&to, &m)?;
+        self.update(|g| {
+            g.manifests.insert(id.to_string(), m.clone());
+            set_summary(g, id, &m, Some(ClipStatus::Ready));
+        });
+        Ok(())
+    }
+
+    /// Makes a new clip of several clips played one after another, with all
+    /// their lines, cuts and characters (characters of the same name become
+    /// one). Returns its id; the work goes on in the background.
+    pub fn join_clips(self: &Arc<Self>, request: JoinRequest) -> Result<String> {
+        if request.clips.len() < 2 || request.clips.len() > 20 {
+            bail!("choose 2 to 20 clips to join");
+        }
+        let mut sources = Vec::new();
+        for clip in &request.clips {
+            let m = self.manifest(clip).ok_or_else(|| anyhow!("there is no such clip"))?;
+            if self.busy(clip) {
+                bail!("{} is busy", m.title);
+            }
+            sources.push((clip.clone(), m));
+        }
+        let mut manifest = join_manifests(&sources.iter().map(|(_, m)| m).collect::<Vec<_>>());
+        let title = request.title.trim();
+        manifest.title = if title.is_empty() {
+            sources.iter().map(|(_, m)| m.title.as_str()).collect::<Vec<_>>().join(" + ")
+        } else {
+            title.to_string()
+        }
+        .chars()
+        .take(100)
+        .collect();
+        let id = new_id();
+        self.update(|g| {
+            let status = ClipStatus::Working { task: "Waiting to join".into(), progress: 0.0 };
+            g.state.clips.push(summary(&id, &manifest, status, 0));
+        });
+        let (game, clip) = (self.clone(), id.clone());
+        tokio::spawn(async move {
+            let result = game.join_job(&clip, &sources, manifest).await;
+            if result.is_err() {
+                let _ = std::fs::remove_dir_all(game.paths.clip(&clip));
+            }
+            game.finish_job(&clip, result);
+        });
+        Ok(id)
+    }
+
+    async fn join_job(&self, id: &str, sources: &[(String, Manifest)], mut m: Manifest) -> Result<()> {
+        let to = self.paths.clip(id);
+        std::fs::create_dir_all(to.join("stills"))?;
+        let parts: Vec<media::JoinPart> = sources
+            .iter()
+            .map(|(clip, s)| media::JoinPart {
+                dir: self.paths.clip(clip),
+                duration: s.duration,
+                has_audio: s.has_audio,
+            })
+            .collect();
+        let mut last = 0.0;
+        media::join(&parts, &to, m.separated, |p| {
+            if p - last >= 0.01 {
+                last = p;
+                self.set_status(id, ClipStatus::Working { task: "Joining clips".into(), progress: p });
+            }
+        })
+        .await?;
+        for part in &parts {
+            if let Ok(entries) = std::fs::read_dir(part.dir.join("stills")) {
+                for entry in entries.flatten() {
+                    let _ = std::fs::copy(entry.path(), to.join("stills").join(entry.file_name()));
+                }
+            }
+        }
+        if let Ok(probe) = media::probe(&to.join("video.mp4")).await {
+            m.duration = probe.duration;
+        }
+        library::write_manifest(&to, &m)?;
+        self.update(|g| {
+            g.manifests.insert(id.to_string(), m.clone());
+            set_summary(g, id, &m, Some(ClipStatus::Ready));
+        });
+        Ok(())
+    }
+
     // Mixing and export.
 
     fn start_mix(self: &Arc<Self>) -> Reply {
@@ -768,6 +1168,89 @@ impl Game {
             manifest.title.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { '_' }).collect();
         Ok((out, format!("{} (dub).mp4", name.trim())))
     }
+}
+
+/// The part of a manifest from `start` to `end`, moved to start at 0. Lines
+/// that cross an edge are clipped; characters with no lines left are dropped,
+/// unless none has any.
+fn part_manifest(m: &Manifest, start: f64, end: f64) -> Manifest {
+    let round = |t: f64| (t * 1000.0).round() / 1000.0;
+    let lines: Vec<Line> = m
+        .lines
+        .iter()
+        .filter(|l| l.end - start > 0.1 && end - l.start > 0.1)
+        .map(|l| Line { start: round(l.start.max(start) - start), end: round(l.end.min(end) - start), ..l.clone() })
+        .collect();
+    let mut characters: Vec<Character> =
+        m.characters.iter().filter(|c| lines.iter().any(|l| l.character == c.id)).cloned().collect();
+    if characters.is_empty() {
+        characters = m.characters.clone();
+    }
+    Manifest {
+        duration: round(end - start),
+        lines,
+        characters,
+        cuts: m.cuts.iter().filter(|c| **c > start + 0.05 && **c < end - 0.05).map(|c| round(c - start)).collect(),
+        ..m.clone()
+    }
+}
+
+/// One manifest from several clips played one after another. A cut is
+/// marked where each clip starts.
+fn join_manifests(parts: &[&Manifest]) -> Manifest {
+    let mut out = Manifest {
+        format: 1,
+        has_audio: parts.iter().any(|m| m.has_audio),
+        separated: parts.iter().all(|m| m.separated && m.has_audio),
+        ..Default::default()
+    };
+    let mut offset = 0.0;
+    let mut line_ids = std::collections::HashSet::new();
+    for (i, m) in parts.iter().enumerate() {
+        let mut ids = HashMap::new();
+        for c in &m.characters {
+            let same = out.characters.iter().find(|o| o.name.trim().eq_ignore_ascii_case(c.name.trim()));
+            let id = match same {
+                Some(o) => o.id.clone(),
+                None => {
+                    let id = if out.characters.iter().any(|o| o.id == c.id) { new_id() } else { c.id.clone() };
+                    out.characters.push(Character { id: id.clone(), ..c.clone() });
+                    id
+                }
+            };
+            ids.insert(c.id.clone(), id);
+        }
+        for l in &m.lines {
+            let id = if line_ids.contains(&l.id) { new_id() } else { l.id.clone() };
+            line_ids.insert(id.clone());
+            out.lines.push(Line {
+                id,
+                character: ids.get(&l.character).cloned().unwrap_or_else(|| l.character.clone()),
+                start: ms(l.start + offset),
+                end: ms(l.end + offset),
+                text: l.text.clone(),
+            });
+        }
+        if i > 0 {
+            out.cuts.push(ms(offset));
+        }
+        out.cuts.extend(m.cuts.iter().map(|c| ms(c + offset)));
+        offset += m.duration;
+    }
+    out.duration = ms(offset);
+    out
+}
+
+/// A line for a vocal sound with no words, for players to perform as they like.
+fn sound_line(start: f64, end: f64) -> TranscriptLine {
+    TranscriptLine { line: None, start: ms(start), end: ms(end), text: SOUND.into() }
+}
+
+/// The text of a line that is a sound, not words.
+pub const SOUND: &str = "(sound)";
+
+fn ms(t: f64) -> f64 {
+    (t * 1000.0).round() / 1000.0
 }
 
 fn summary(id: &str, m: &Manifest, status: ClipStatus, revision: u32) -> ClipSummary {

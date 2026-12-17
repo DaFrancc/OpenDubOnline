@@ -232,3 +232,60 @@ pub struct Segment {
     pub start: f64,
     pub end: f64,
 }
+
+/// Text the speech model heard, from POST /api/clips/{id}/transcribe. `line`
+/// is the line it belongs to, for lines that were sent without text; new
+/// lines have none.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct TranscriptLine {
+    pub line: Option<String>,
+    pub start: f64,
+    pub end: f64,
+    pub text: String,
+}
+
+/// POST /api/clips/{id}/cut: make new clips from parts of a clip. The
+/// manifest is the editor's current one, saved or not.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct CutRequest {
+    pub manifest: Manifest,
+    pub parts: Vec<CutPart>,
+    /// Delete the clip once the parts are made.
+    pub replace: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct CutPart {
+    pub start: f64,
+    pub end: f64,
+    pub title: String,
+}
+
+/// POST /api/join: a new clip made of these clips, one after another.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct JoinRequest {
+    pub clips: Vec<String>,
+    pub title: String,
+}
+
+impl Line {
+    pub fn span(&self) -> Segment {
+        Segment { start: self.start, end: self.end }
+    }
+}
+
+/// A speech model the host can transcribe with, from GET /api/speech-models.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SpeechModelInfo {
+    pub id: String,
+    pub name: String,
+    pub note: String,
+    pub size_mb: u32,
+    pub downloaded: bool,
+    pub recommended: bool,
+}

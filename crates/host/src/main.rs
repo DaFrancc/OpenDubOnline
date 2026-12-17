@@ -10,6 +10,8 @@ mod media;
 mod protocol;
 mod score;
 mod separate;
+mod transcribe;
+mod whisper_model;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -42,6 +44,9 @@ enum Command {
     /// Split a 44.1 kHz stereo WAV into voices and background (for testing).
     #[command(hide = true)]
     Separate { model: PathBuf, input: PathBuf, out_dir: PathBuf },
+    /// Print the speech in a 16 kHz mono WAV as text (for testing).
+    #[command(hide = true)]
+    Transcribe { model_dir: PathBuf, input: PathBuf },
 }
 
 /// The site, built by `npm run build` in web/.
@@ -60,6 +65,32 @@ async fn main() -> Result<()> {
     let args = Args::parse();
     if let Some(Command::Separate { model, input, out_dir }) = args.command {
         return separate_files(&model, &input, &out_dir);
+    }
+    if let Some(Command::Transcribe { model_dir, input }) = args.command {
+        let audio = score::Audio::read(&input)?;
+        let windows: Vec<_> = score::find_speech(&audio)
+            .into_iter()
+            .map(|s| transcribe::Window { start: s.start, end: s.end, split: true })
+            .collect();
+        let started = std::time::Instant::now();
+        let mut transcriber = transcribe::Transcriber::load(&model_dir)?;
+        let heard = transcribe::transcribe_windows(&mut transcriber, &audio.samples, &windows, |_| {})?;
+        for (w, h) in windows.iter().zip(&heard) {
+            if h.is_empty() {
+                println!("{:6.2} {:6.2}  (no words)", w.start, w.end);
+            }
+        }
+        for h in heard.iter().flatten() {
+            println!("{:6.2} {:6.2}  {}", h.start, h.end, h.text);
+            let from = (h.start - 0.3).max(0.0);
+            let (a, b) = ((from * 16000.0) as usize, ((h.end + 0.3) * 16000.0) as usize);
+            let words = transcriber.word_times(&audio.samples[a..b.min(audio.samples.len())], &h.text)?;
+            let words: Vec<String> =
+                words.iter().map(|w| format!("{}@{:.2}-{:.2}", w.text, from + w.start, from + w.end)).collect();
+            println!("        {}", words.join(" "));
+        }
+        eprintln!("took {:.1} s", started.elapsed().as_secs_f64());
+        return Ok(());
     }
 
     let data = match args.data {

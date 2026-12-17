@@ -137,12 +137,25 @@ fn correlation(pairs: &[(f32, f32)]) -> f32 {
 /// within 30 dB of its loudest, joining gaps under 0.4 s and dropping blips
 /// under 0.3 s.
 pub fn find_speech(voices: &Audio) -> Vec<Segment> {
+    find_voice(voices, 30.0)
+}
+
+/// Quieter vocal sounds too (grunts, gasps, screams under the music): sound
+/// within 37 dB of the loudest. Only meaningful on separated voices, where
+/// any sound is someone's voice.
+pub fn find_sounds(voices: &Audio) -> Vec<Segment> {
+    find_voice(voices, 37.0)
+}
+
+/// Stretches within `range_db` of the loudest moment, with short gaps joined
+/// and tiny blips dropped.
+fn find_voice(voices: &Audio, range_db: f32) -> Vec<Segment> {
     let env = voices.envelope(0.0, voices.length());
     let peak = env.iter().copied().fold(0.0, f32::max);
     if peak <= 0.0 {
         return Vec::new();
     }
-    let threshold = peak - 30.0 / -FLOOR_DB;
+    let threshold = peak - range_db / -FLOOR_DB;
     let mut segments: Vec<(usize, usize)> = Vec::new();
     let mut start = None;
     for (i, &v) in env.iter().enumerate() {

@@ -24,7 +24,7 @@ use tokio::io::AsyncWriteExt;
 use tower_http::services::ServeDir;
 
 use crate::game::{Game, new_id, now_ms};
-use crate::protocol::{ClientMessage, ServerMessage};
+use crate::protocol::{ClientMessage, CutRequest, JoinRequest, Line, ServerMessage};
 
 type Error = (StatusCode, String);
 
@@ -43,9 +43,15 @@ pub fn router(game: Arc<Game>) -> Router {
         .route("/ws", get(ws))
         .route("/api/clips", post(upload_video))
         .route("/api/packages", post(upload_package))
+        .route("/api/join", post(join_clips))
         .route("/api/clips/{id}/package", get(download_package))
         .route("/api/clips/{id}/stills", post(upload_still))
         .route("/api/clips/{id}/find-lines", get(find_lines))
+        .route("/api/clips/{id}/waveform", get(waveform))
+        .route("/api/clips/{id}/transcribe", post(transcribe))
+        .route("/api/clips/{id}/words", post(word_times))
+        .route("/api/speech-models", get(speech_models))
+        .route("/api/clips/{id}/cut", post(cut_clip))
         .route("/api/takes/{line}", post(upload_take).layer(DefaultBodyLimit::max(64 << 20)))
         .route("/api/compare/{line}", get(compare))
         .route("/api/export", get(export))
@@ -239,6 +245,89 @@ async fn find_lines(
         .map_err(bad)?
         .map_err(|e| bad(format!("{e:#}")))?;
     Ok(Json(segments).into_response())
+}
+
+async fn waveform(
+    State(game): State<Arc<Game>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Path(id): Path<String>,
+) -> Result<Response, Error> {
+    require_host(&addr)?;
+    let values = tokio::task::spawn_blocking(move || game.waveform(&id))
+        .await
+        .map_err(bad)?
+        .map_err(|e| bad(format!("{e:#}")))?;
+    Ok(Json(values).into_response())
+}
+
+#[derive(Deserialize)]
+struct ModelQuery {
+    model: Option<String>,
+}
+
+fn model_or_default(model: &Option<String>) -> &str {
+    model.as_deref().unwrap_or(crate::transcribe::DEFAULT_MODEL)
+}
+
+/// Runs until the transcription is done, which can take minutes; the clip's
+/// status shows the progress meanwhile.
+async fn transcribe(
+    State(game): State<Arc<Game>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Path(id): Path<String>,
+    Query(query): Query<ModelQuery>,
+    Json(lines): Json<Vec<Line>>,
+) -> Result<Response, Error> {
+    require_host(&addr)?;
+    let heard = game.transcribe(&id, lines, model_or_default(&query.model)).await.map_err(|e| bad(format!("{e:#}")))?;
+    Ok(Json(heard).into_response())
+}
+
+#[derive(Deserialize)]
+struct WordsRequest {
+    start: f64,
+    end: f64,
+    text: String,
+    model: Option<String>,
+}
+
+async fn word_times(
+    State(game): State<Arc<Game>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Path(id): Path<String>,
+    Json(request): Json<WordsRequest>,
+) -> Result<Response, Error> {
+    require_host(&addr)?;
+    let words = game
+        .word_times(&id, request.start, request.end, request.text.clone(), model_or_default(&request.model))
+        .await
+        .map_err(|e| bad(format!("{e:#}")))?;
+    Ok(Json(words).into_response())
+}
+
+async fn speech_models(State(game): State<Arc<Game>>) -> Response {
+    Json(game.speech_models()).into_response()
+}
+
+async fn cut_clip(
+    State(game): State<Arc<Game>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Path(id): Path<String>,
+    Json(request): Json<CutRequest>,
+) -> Result<Response, Error> {
+    require_host(&addr)?;
+    let ids = game.cut_clip(&id, request).map_err(|e| bad(format!("{e:#}")))?;
+    Ok(Json(ids).into_response())
+}
+
+async fn join_clips(
+    State(game): State<Arc<Game>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Json(request): Json<JoinRequest>,
+) -> Result<Response, Error> {
+    require_host(&addr)?;
+    let id = game.join_clips(request).map_err(|e| bad(format!("{e:#}")))?;
+    Ok(Json(id).into_response())
 }
 
 async fn file_response(path: &std::path::Path, name: &str, content_type: &str) -> Result<Response, Error> {
