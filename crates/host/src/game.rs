@@ -22,9 +22,9 @@ use crate::score::{self, Audio};
 /// all of them can start at the same moment.
 const PLAY_NOTICE_MS: f64 = 500.0;
 
+/// Where things are kept: see [`crate::layout`].
 pub struct Paths {
     pub clips: PathBuf,
-    pub session: PathBuf,
     pub models: PathBuf,
     pub uploads: PathBuf,
 }
@@ -33,11 +33,10 @@ impl Paths {
     pub fn new(data: &Path) -> Result<Self> {
         let paths = Self {
             clips: data.join("clips"),
-            session: data.join("session"),
             models: data.join("models"),
             uploads: data.join("uploads"),
         };
-        for dir in [&paths.clips, &paths.session, &paths.models, &paths.uploads] {
+        for dir in [&paths.clips, &paths.models, &paths.uploads] {
             std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
         }
         // Uploads left over from a run that stopped part way.
@@ -53,7 +52,7 @@ impl Paths {
 
     /// A clip's saved dubs, a folder each.
     pub fn dubs(&self, clip: &str) -> PathBuf {
-        self.session.join(clip).join("dubs")
+        self.clip(clip).join("dubs")
     }
 
     pub fn dub(&self, clip: &str, dub: &str) -> PathBuf {
@@ -72,7 +71,7 @@ pub struct DubMeta {
     pub created: f64,
 }
 
-/// What is kept beside each take's WAV.
+/// What is kept beside each take's sound file, in a .json of the same name.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TakeMeta {
     pub player: String,
@@ -85,6 +84,11 @@ pub struct TakeMeta {
     pub gain: f32,
     pub score: Option<u32>,
     pub revision: u32,
+    /// The character and the words, for people looking through the files.
+    #[serde(default)]
+    pub character: String,
+    #[serde(default)]
+    pub text: String,
 }
 
 struct Inner {
@@ -113,6 +117,8 @@ pub struct Game {
     voiceprints: Mutex<Option<crate::speakers::Voiceprints>>,
     /// One export at a time.
     exporting: tokio::sync::Mutex<()>,
+    /// How far the export being made has got, 0 to 1.
+    export_progress: Mutex<Option<f32>>,
 }
 
 pub fn now_ms() -> f64 {
@@ -166,6 +172,7 @@ impl Game {
             speech: Mutex::new(None),
             voiceprints: Mutex::new(None),
             exporting: tokio::sync::Mutex::new(()),
+            export_progress: Mutex::new(None),
         }))
     }
 
@@ -420,12 +427,12 @@ impl Game {
 
     /// Takes from before dubs were kept apart become the clip's first dub.
     fn migrate_takes(&self, clip: &str) {
-        let session = self.paths.session.join(clip);
-        let old = session.join("takes");
+        let old = self.paths.clip(clip).join("takes");
         if !old.is_dir() {
             return;
         }
-        let id = new_id();
+        let dubs = self.paths.dubs(clip);
+        let id = crate::layout::unique("dub-1", |s| dubs.join(s).exists());
         let dir = self.paths.dub(clip, &id);
         let created = std::fs::metadata(&old)
             .and_then(|m| m.modified())
@@ -437,9 +444,7 @@ impl Game {
             tracing::warn!("could not move old takes into a dub: {e}");
             return;
         }
-        for file in ["mix.m4a", "dub.mp4"] {
-            let _ = std::fs::rename(session.join(file), dir.join(file));
-        }
+        let _ = std::fs::rename(self.paths.clip(clip).join("mix.m4a"), dir.join("mix.m4a"));
         let _ = write_dub_meta(&dir, &DubMeta { name: "Dub 1".into(), created });
     }
 
@@ -527,21 +532,21 @@ impl Game {
     /// chooses it.
     fn make_dub(&self, from: Option<&str>, keep: &[String]) -> Reply {
         let (clip, manifest) = self.current_clip().ok_or("choose a clip first")?;
-        let id = new_id();
+        let names: Vec<String> = self.read(|g| g.state.dubs.iter().map(|d| d.name.clone()).collect());
+        let name = (1..).map(|n| format!("Dub {n}")).find(|n| !names.contains(n)).expect("a free name");
+        let dubs = self.paths.dubs(&clip);
+        let id = crate::layout::unique(&crate::layout::slug(&name, "dub"), |s| dubs.join(s).exists());
         let dir = self.paths.dub(&clip, &id);
         let takes = dir.join("takes");
         let made = (|| -> Result<()> {
             std::fs::create_dir_all(&takes)?;
-            let names: Vec<String> = self.read(|g| g.state.dubs.iter().map(|d| d.name.clone()).collect());
-            let name = (1..).map(|n| format!("Dub {n}")).find(|n| !names.contains(n)).expect("a free name");
             write_dub_meta(&dir, &DubMeta { name, created: now_ms() })?;
             if let Some(from) = from {
                 let source = self.paths.takes(&clip, from);
                 for line in manifest.lines.iter().filter(|l| keep.contains(&l.character)) {
-                    for ext in ["wav", "json"] {
-                        let file = source.join(format!("{}.{ext}", line.id));
-                        if file.exists() {
-                            std::fs::copy(&file, takes.join(format!("{}.{ext}", line.id)))?;
+                    for file in crate::layout::take_files(&source, &line.id) {
+                        if let Some(name) = file.file_name() {
+                            std::fs::copy(&file, takes.join(name))?;
                         }
                     }
                 }
@@ -627,9 +632,8 @@ impl Game {
         if !host && take.player != player && caster.as_deref() != Some(player) {
             return Err("that take is not yours".into());
         }
-        let dir = self.paths.takes(&clip, &dub);
-        for ext in ["wav", "json"] {
-            let _ = std::fs::remove_file(dir.join(format!("{line_id}.{ext}")));
+        for file in crate::layout::take_files(&self.paths.takes(&clip, &dub), line_id) {
+            let _ = std::fs::remove_file(file);
         }
         self.update(|g| {
             g.takes.remove(line_id);
@@ -681,7 +685,6 @@ impl Game {
             Ok(())
         })?;
         let _ = std::fs::remove_dir_all(self.paths.clip(clip));
-        let _ = std::fs::remove_dir_all(self.paths.session.join(clip));
         Ok(())
     }
 
@@ -697,6 +700,14 @@ impl Game {
         self.read(|g| g.manifests.get(clip).cloned())
     }
 
+    /// A free folder name for a new clip, after its title.
+    fn new_clip_id(&self, title: &str) -> String {
+        let taken: Vec<String> = self.read(|g| g.state.clips.iter().map(|c| c.id.clone()).collect());
+        crate::layout::unique(&crate::layout::slug(title, "clip"), |s| {
+            taken.iter().any(|t| t == s) || self.paths.clip(s).exists()
+        })
+    }
+
     pub fn current_clip(&self) -> Option<(String, Manifest)> {
         self.read(|g| g.state.clip.clone().and_then(|c| g.manifests.get(&c).cloned().map(|m| (c, m))))
     }
@@ -705,8 +716,8 @@ impl Game {
 
     /// Adds a clip from an uploaded video and converts it in the background.
     pub fn import_video(self: &Arc<Self>, upload: PathBuf, file_name: &str) -> String {
-        let id = new_id();
         let title = Path::new(file_name).file_stem().map_or("Clip".into(), |s| s.to_string_lossy().into_owned());
+        let id = self.new_clip_id(&title);
         let manifest = Manifest { format: 1, title, ..Default::default() };
         self.update(|g| {
             let status = ClipStatus::Working { task: "Converting video".into(), progress: 0.0 };
@@ -756,7 +767,7 @@ impl Game {
 
     /// Adds a clip from an uploaded .odub package.
     pub fn import_package(self: &Arc<Self>, upload: PathBuf) -> String {
-        let id = new_id();
+        let id = self.new_clip_id("package");
         let placeholder = Manifest { format: 1, title: "Opening package".into(), ..Default::default() };
         self.update(|g| {
             let status = ClipStatus::Working { task: "Opening package".into(), progress: 0.0 };
@@ -832,9 +843,9 @@ impl Game {
 
         let game = self.clone();
         let id = clip.to_string();
-        let input = dir.join("original.wav");
-        let (voices_wav, background_wav) = (dir.join("voices.wav"), dir.join("background.wav"));
-        let (v, b) = (voices_wav.clone(), background_wav.clone());
+        let input = crate::sound::find(&dir, "original");
+        let (voices, background) = (dir.join("voices.flac"), dir.join("background.flac"));
+        let (v, b) = (voices.clone(), background.clone());
         tokio::task::spawn_blocking(move || -> Result<()> {
             game.set_status(&id, ClipStatus::Working { task: "Separating voices".into(), progress: 0.0 });
             let mix = crate::separate::read_stereo(&input)?;
@@ -842,13 +853,20 @@ impl Game {
             let (voices, rest) = separator.separate(&mix, |p| {
                 game.set_status(&id, ClipStatus::Working { task: "Separating voices".into(), progress: p * 0.95 });
             })?;
-            crate::separate::write_stereo(&v, &voices)?;
-            crate::separate::write_stereo(&b, &rest)?;
+            // Written as WAV, then squeezed into FLAC.
+            for (path, sound) in [(&v, &voices), (&b, &rest)] {
+                let wav = path.with_extension("part.wav");
+                crate::separate::write_stereo(&wav, sound)?;
+                let made = crate::sound::compress(&wav, path);
+                let _ = std::fs::remove_file(&wav);
+                made?;
+                let _ = std::fs::remove_file(path.with_extension("wav"));
+            }
             Ok(())
         })
         .await??;
-        media::encode_m4a(&voices_wav, &dir.join("voices.m4a")).await?;
-        media::encode_m4a(&background_wav, &dir.join("background.m4a")).await?;
+        media::encode_m4a(&voices, &dir.join("voices.m4a")).await?;
+        media::encode_m4a(&background, &dir.join("background.m4a")).await?;
 
         let mut manifest = self.manifest(clip).ok_or_else(|| anyhow!("the clip was deleted"))?;
         manifest.separated = true;
@@ -882,7 +900,7 @@ impl Game {
             return Ok(Some(audio));
         }
         let dir = self.paths.clip(clip);
-        let file = if manifest.separated { dir.join("voices.wav") } else { dir.join("original.wav") };
+        let file = crate::sound::find(&dir, if manifest.separated { "voices" } else { "original" });
         let audio = Arc::new(Audio::read(&file)?);
         self.update(|g| g.reference = Some((clip.to_string(), revision, audio.clone())));
         Ok(Some(audio))
@@ -942,9 +960,22 @@ impl Game {
             gain,
             score,
             revision,
+            character: manifest.characters.iter().find(|c| c.id == line.character).map(|c| c.name.clone()).unwrap_or_default(),
+            text: line.text.clone(),
         };
-        std::fs::rename(&part, dir.join(format!("{line_id}.wav")))?;
-        std::fs::write(dir.join(format!("{line_id}.json")), serde_json::to_vec(&meta)?)?;
+        // Kept as FLAC (half the size of the WAV the browser sent), under a
+        // name that says which line it is.
+        let stem = crate::layout::take_stem(&manifest, line);
+        let sound = dir.join(format!("{stem}.flac"));
+        let squeezed = crate::sound::compress(&part, &sound);
+        let _ = std::fs::remove_file(&part);
+        squeezed?;
+        for old in crate::layout::take_files(&dir, line_id) {
+            if old != sound {
+                let _ = std::fs::remove_file(old);
+            }
+        }
+        std::fs::write(dir.join(format!("{stem}.json")), serde_json::to_vec_pretty(&meta)?)?;
         self.update(|g| {
             if g.state.clip.as_deref() == Some(clip.as_str()) && g.state.dub.as_deref() == Some(dub.as_str()) {
                 g.takes.insert(line_id.to_string(), meta);
@@ -962,7 +993,10 @@ impl Game {
         let (meta, dub) = self.read(|g| (g.takes.get(line_id).cloned(), g.state.dub.clone()));
         let (take, score) = match meta.zip(dub) {
             Some((meta, dub)) => {
-                let audio = Audio::read(&self.paths.takes(&clip, &dub).join(format!("{line_id}.wav")))?;
+                let audio = Audio::read(
+                    &crate::layout::take_sound(&self.paths.takes(&clip, &dub), line_id)
+                        .ok_or_else(|| anyhow!("the take's sound is missing"))?,
+                )?;
                 (audio.envelope(a - meta.start, b - a), meta.score)
             }
             None => (Vec::new(), None),
@@ -976,7 +1010,7 @@ impl Game {
             bail!("this clip has no sound");
         }
         let dir = self.paths.clip(clip);
-        let file = if manifest.separated { dir.join("voices.wav") } else { dir.join("original.wav") };
+        let file = crate::sound::find(&dir, if manifest.separated { "voices" } else { "original" });
         Ok(score::find_speech(&Audio::read(&file)?))
     }
 
@@ -988,7 +1022,7 @@ impl Game {
             return Ok(Vec::new());
         }
         let dir = self.paths.clip(clip);
-        let file = if manifest.separated { dir.join("voices.wav") } else { dir.join("original.wav") };
+        let file = crate::sound::find(&dir, if manifest.separated { "voices" } else { "original" });
         let audio = Audio::read(&file)?;
         Ok(audio.envelope(0.0, audio.length()).into_iter().map(|v| (v * 100.0).round() / 100.0).collect())
     }
@@ -1197,10 +1231,10 @@ impl Game {
     async fn speech_audio(&self, clip: &str, manifest: &Manifest) -> Result<(PathBuf, PathBuf)> {
         let dir = self.paths.clip(clip);
         let name = if manifest.separated { "voices" } else { "original" };
-        let (source, speech) = (dir.join(format!("{name}.wav")), dir.join(format!("speech-{name}.wav")));
+        let (source, speech) = (crate::sound::find(&dir, name), dir.join(format!("speech-{name}.flac")));
         if !speech.exists() {
-            let part = dir.join(format!("speech-{name}.part.wav"));
-            media::speech_wav(&source, &part).await?;
+            let part = dir.join(format!("speech-{name}.part.flac"));
+            media::speech_flac(&source, &part).await?;
             std::fs::rename(&part, &speech)?;
         }
         Ok((source, speech))
@@ -1273,7 +1307,7 @@ impl Game {
         if request.parts.is_empty() || request.parts.len() > 20 {
             bail!("choose 1 to 20 parts");
         }
-        let mut parts = Vec::new();
+        let mut parts: Vec<(String, f64, f64, Manifest)> = Vec::new();
         for part in request.parts {
             let (start, end) = (part.start.max(0.0), part.end.min(current.duration));
             if !(start.is_finite() && end.is_finite() && end - start >= 0.5) {
@@ -1284,7 +1318,9 @@ impl Game {
             if m.title.is_empty() {
                 m.title = manifest.title.clone();
             }
-            parts.push((new_id(), start, end, m));
+            let id = self.new_clip_id(&m.title);
+            let id = crate::layout::unique(&id, |s| parts.iter().any(|(p, ..)| p == s));
+            parts.push((id, start, end, m));
         }
         let ids: Vec<String> = parts.iter().map(|(id, ..)| id.clone()).collect();
         self.update(|g| {
@@ -1369,7 +1405,7 @@ impl Game {
         .chars()
         .take(100)
         .collect();
-        let id = new_id();
+        let id = self.new_clip_id(&manifest.title);
         self.update(|g| {
             let status = ClipStatus::Working { task: "Waiting to join".into(), progress: 0.0 };
             g.state.clips.push(summary(&id, &manifest, status, 0));
@@ -1486,7 +1522,7 @@ impl Game {
                 let meta = metas.get(&line.id)?;
                 Some(media::MixTake {
                     line,
-                    file: dir.join(format!("{}.wav", line.id)),
+                    file: crate::layout::take_sound(&dir, &line.id)?,
                     start: meta.start,
                     length: meta.length,
                     gain: meta.gain,
@@ -1500,9 +1536,9 @@ impl Game {
         Ok(())
     }
 
-    /// Makes (or reuses) the finished dub as a video. Returns its path and a
-    /// file name for it.
-    pub async fn export(&self) -> Result<(PathBuf, String)> {
+    /// Makes (or reuses) the finished dub as a video, with the extras in
+    /// `options`. Returns its path and a file name for it.
+    pub async fn export(&self, options: &ExportOptions) -> Result<(PathBuf, String)> {
         let _turn = self.exporting.lock().await;
         let (clip, manifest) = self.current_clip().ok_or_else(|| anyhow!("no clip is chosen"))?;
         let dub = self.read(|g| g.state.dub.clone()).ok_or_else(|| anyhow!("no dub is chosen"))?;
@@ -1511,10 +1547,36 @@ impl Game {
         if !mix.exists() {
             bail!("there is no mix yet");
         }
-        let out = session.join("dub.mp4");
-        if modified(&out) < modified(&mix) {
-            let part = session.join("dub.part.mp4");
-            media::export(&self.paths.clip(&clip), &mix, &manifest, &part).await?;
+        let out = session.join(export_file(options));
+        let changed = modified(&mix).max(modified(&self.paths.clip(&clip).join("manifest.json")));
+        if modified(&out) < changed {
+            // Only the latest video with extras is kept: each is a whole copy.
+            if let Ok(entries) = std::fs::read_dir(&session) {
+                for entry in entries.flatten() {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    if name.starts_with("export-") && name.ends_with(".mp4") {
+                        let _ = std::fs::remove_file(entry.path());
+                    }
+                }
+            }
+            let voices = self.voices(&manifest);
+            let part = out.with_extension("part.mp4");
+            *self.export_progress.lock().unwrap() = Some(0.0);
+            let made = crate::export::export(
+                &self.paths.clip(&clip),
+                &mix,
+                &manifest,
+                &voices,
+                options,
+                &part,
+                |p| *self.export_progress.lock().unwrap() = Some(p),
+            )
+            .await;
+            *self.export_progress.lock().unwrap() = None;
+            if let Err(e) = made {
+                let _ = std::fs::remove_file(&part);
+                return Err(e);
+            }
             std::fs::rename(&part, &out)?;
         }
         let dub_name = read_dub_meta(&session).map_or_else(|| "dub".to_string(), |m| m.name);
@@ -1524,6 +1586,75 @@ impl Game {
             .collect();
         Ok((out, format!("{}.mp4", name.trim())))
     }
+
+    /// The chosen dub's take of `line`, if it has one.
+    pub fn take_sound(&self, line: &str) -> Option<PathBuf> {
+        let (clip, _) = self.current_clip()?;
+        let dub = self.read(|g| g.state.dub.clone())?;
+        crate::layout::take_sound(&self.paths.takes(&clip, &dub), line)
+    }
+
+    /// How far the export being made has got, if one is.
+    pub fn export_progress(&self) -> Option<f32> {
+        *self.export_progress.lock().unwrap()
+    }
+
+    /// An export made earlier for this dub, by file name.
+    pub fn exported(&self, file: &str) -> Option<PathBuf> {
+        let ok = file.starts_with("export-")
+            && file.ends_with(".mp4")
+            && file.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.');
+        let (clip, _) = self.current_clip()?;
+        let dub = self.read(|g| g.state.dub.clone())?;
+        let path = self.paths.dub(&clip, &dub).join(file);
+        (ok && path.exists()).then_some(path)
+    }
+
+    /// Who voiced each character with lines in the chosen dub, most lines
+    /// first; nobody for a character left with its original voice.
+    fn voices(&self, manifest: &Manifest) -> Vec<crate::export::Voice> {
+        self.read(|g| {
+            manifest
+                .characters
+                .iter()
+                .filter(|c| manifest.lines.iter().any(|l| l.character == c.id))
+                .map(|c| {
+                    let mut counts: Vec<(String, u32)> = Vec::new();
+                    for line in manifest.lines.iter().filter(|l| l.character == c.id) {
+                        let Some(take) = g.takes.get(&line.id) else { continue };
+                        let name = if take.name.is_empty() {
+                            g.state.players.iter().find(|p| p.id == take.player).map_or("Someone", |p| &p.name).to_string()
+                        } else {
+                            take.name.clone()
+                        };
+                        match counts.iter_mut().find(|(n, _)| *n == name) {
+                            Some((_, count)) => *count += 1,
+                            None => counts.push((name, 1)),
+                        }
+                    }
+                    counts.sort_by_key(|c| std::cmp::Reverse(c.1));
+                    crate::export::Voice {
+                        character: c.name.clone(),
+                        color: c.color.clone(),
+                        names: counts.into_iter().map(|(n, _)| n).collect(),
+                    }
+                })
+                .collect()
+        })
+    }
+}
+
+/// The file an export with `options` is kept in: one name for each choice of
+/// extras, so the same choice is not made twice.
+fn export_file(options: &ExportOptions) -> String {
+    use std::hash::{Hash, Hasher};
+    if options.plain() {
+        return "dub.mp4".into();
+    }
+    let key = serde_json::to_string(options).unwrap_or_default();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    key.hash(&mut hasher);
+    format!("export-{:016x}.mp4", hasher.finish())
 }
 
 /// The part of a manifest from `start` to `end`, moved to start at 0. Lines
@@ -1650,8 +1781,8 @@ fn load_takes(dir: &Path) -> HashMap<String, TakeMeta> {
     for entry in entries.flatten() {
         let path = entry.path();
         if path.extension().is_some_and(|e| e == "json")
-            && let Some(line) = path.file_stem().map(|s| s.to_string_lossy().into_owned())
-            && path.with_extension("wav").exists()
+            && let Some(line) = crate::layout::take_line(&path)
+            && crate::layout::take_sound(dir, &line).is_some()
             && let Ok(meta) =
                 std::fs::read(&path).map_err(anyhow::Error::from).and_then(|b| Ok(serde_json::from_slice(&b)?))
         {

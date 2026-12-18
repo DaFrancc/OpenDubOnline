@@ -108,7 +108,7 @@
     if (!info) return null
     let take = localTakes.get(line.id)
     if (!take || take.revision !== info.revision) {
-      const buffer = await loadBuffer(`/session/${clip.id}/dubs/${game.dub}/takes/${line.id}.wav?r=${info.revision}`)
+      const buffer = await loadBuffer(`/api/takes/${encodeURIComponent(line.id)}?r=${info.revision}`)
       take = { buffer, start: info.start, revision: info.revision }
     }
     return { buffer: take.buffer, offset: take.start }

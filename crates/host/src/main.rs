@@ -4,12 +4,15 @@
 
 mod api;
 mod cert;
+mod export;
 mod game;
+mod layout;
 mod library;
 mod media;
 mod protocol;
 mod score;
 mod separate;
+mod sound;
 mod speakers;
 mod transcribe;
 mod whisper_model;
@@ -133,7 +136,13 @@ async fn main() -> Result<()> {
     let tls = axum_server::tls_rustls::RustlsConfig::from_pem_file(&cert.cert, &cert.key)
         .await
         .context("load the certificate")?;
-    let game = game::Game::new(game::Paths::new(&data)?)?;
+    let paths = game::Paths::new(&data)?;
+    layout::tidy(&data);
+    let (files, saved) = sound::squeeze(&data);
+    if files > 0 {
+        println!("Tidied {files} files, freeing {:.0} MB.", saved as f64 / 1e6);
+    }
+    let game = game::Game::new(paths)?;
     let app = api::router(game).fallback(site);
 
     let addr = SocketAddr::from(([0, 0, 0, 0], args.port));

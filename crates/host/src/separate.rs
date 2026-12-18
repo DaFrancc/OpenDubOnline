@@ -194,17 +194,11 @@ pub fn hann() -> Vec<f32> {
 }
 
 pub fn read_stereo(path: &Path) -> Result<Stereo> {
-    let mut reader = hound::WavReader::open(path).with_context(|| format!("open {}", path.display()))?;
-    let spec = reader.spec();
-    if spec.sample_rate != SAMPLE_RATE || spec.channels != 2 {
+    let sound = crate::sound::decode(path)?;
+    if sound.rate != SAMPLE_RATE || sound.channels != 2 {
         bail!("{} is not 44.1 kHz stereo", path.display());
     }
-    let samples: Vec<f32> = match spec.sample_format {
-        hound::SampleFormat::Int => {
-            reader.samples::<i16>().map(|s| s.map(|s| s as f32 / 32768.0)).collect::<Result<_, _>>()?
-        }
-        hound::SampleFormat::Float => reader.samples::<f32>().collect::<Result<_, _>>()?,
-    };
+    let samples = sound.samples;
     let left = samples.iter().step_by(2).copied().collect();
     let right = samples.iter().skip(1).step_by(2).copied().collect();
     Ok([left, right])

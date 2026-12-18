@@ -312,6 +312,42 @@ try {
   const duration = Number(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', path.join(outDir, 'dub.mp4')]))
   check(response.ok() && Math.abs(duration - 20) < 0.5, `the dub exports as a video (${duration.toFixed(1)} s)`)
 
+  // Export with every extra, through the panel under the video.
+  await hostPage.getByRole('button', { name: 'Download the video…' }).click()
+  await hostPage.getByLabel(/Subtitles on the picture/).check()
+  await hostPage.getByLabel(/Opening cast card/).check()
+  await hostPage.getByLabel(/End credits/).check()
+  await hostPage.getByLabel(/Your text above the cast/).fill('A test night\nwith friends')
+  await hostPage.getByLabel(/Your text below the cast/).fill('Thanks for watching!')
+  await hostPage.locator('.export input[type=range]').fill('2')
+  await shot(hostPage, '9-export-panel')
+  const downloading = hostPage.waitForEvent('download', { timeout: 180000 })
+  await hostPage.getByRole('button', { name: 'Make and download' }).click()
+  const download = await downloading
+  const extras = path.join(outDir, 'dub-extras.mp4')
+  await download.saveAs(extras)
+  const extrasLength = Number(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', extras]))
+  check(extrasLength > 20 + 3 + 5 && extrasLength < 20 + 10 + 30, `the video with extras has an intro and credits (${extrasLength.toFixed(1)} s)`)
+  check(download.suggestedFilename().endsWith('.mp4'), `it downloads as ${download.suggestedFilename()}`)
+  for (const [t, name] of [[2, 'intro'], [8, 'subtitles'], [extrasLength - 4, 'credits']]) {
+    execFileSync('ffmpeg', ['-v', 'error', '-y', '-ss', String(t), '-i', extras, '-frames:v', '1', path.join(outDir, `9-extras-${name}.png`)])
+  }
+
+  // What the host keeps on disk: readable names, FLAC rather than WAV.
+  const files = []
+  const walk = (dir) => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, e.name)
+      if (e.isDirectory()) { if (e.name !== 'performers') walk(p) } else files.push(path.relative(data, p))
+    }
+  }
+  walk(data)
+  check(files.includes('README.txt'), 'the data folder has a README')
+  check(!files.some((f) => f.endsWith('.wav')), `no WAV files are kept (${files.filter((f) => f.endsWith('.wav')).join(', ')})`)
+  const takeFiles = files.filter((f) => /dubs\/dub-1\/takes\/\d\d .+ \[[^\]]+\]\.flac$/.test(f))
+  check(takeFiles.length === manifestLines.lines.length, `takes are kept as named FLAC files (${takeFiles[0]})`)
+  check(files.some((f) => /^clips\/[a-z0-9-]+\/original\.flac$/.test(f)), 'clips are kept in folders named after them')
+
   // Saved dubs. Back in the lobby, the dub just made is kept.
   await hostPage.getByRole('button', { name: 'Back to the lobby' }).click()
   const dubCard = (page, name) => page.locator('.dub', { hasText: name })

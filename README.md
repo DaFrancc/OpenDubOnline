@@ -38,6 +38,15 @@ Windows and macOS are all untried.
 - Watch the result together: it starts at the same moment on every screen, the
   host plays, pauses and seeks for everyone, and each player's average
   score is shown. Subtitles, full screen, and download it as a video.
+- Extras for the downloaded video, each optional: subtitles drawn on the picture
+  (each line rises in and fades up as it starts, then sinks and fades as it ends),
+  an opening card saying who voices which character, and rolling end credits in
+  white on black, with your own text above and below the cast and a speed setting.
+- Everything the host keeps is in plain folders you can look through and edit: each
+  clip in a folder named after it, its dubs inside it, and each take named after its
+  line ("03 Omni-Man - Listen to me Mark [id].flac"). A README.txt in the data folder
+  explains it. Sound is kept as FLAC (lossless, half the size of WAV); older WAVs are
+  converted, and leftover files removed, when the host program starts.
 - Every dub is saved. Start a new dub from scratch, add to an old one, or make a new
   one that keeps some characters' takes and redoes the others; watch, rename or
   delete old dubs. Remove a single take to give a line its original voice back.
@@ -130,6 +139,10 @@ hears in a 16 kHz mono WAV, with each word's time.
 | `crates/host/src/speakers.rs` | Who is talking: voiceprints and grouping lines by voice |
 | `crates/host/src/whisper_model.rs` | Whisper's network, from candle, keeping its attention |
 | `crates/host/src/library.rs` | Clips on disk and `.odub` packages |
+| `crates/host/src/layout.rs` | Where files are kept, and putting older layouts right |
+| `crates/host/src/sound.rs` | Reading and writing FLAC, and saving space at start |
+| `crates/host/src/export.rs` | Videos with extras: subtitles, intro card and credits |
+| `crates/host/assets/fonts` | Inter, for the extras (SIL Open Font License) |
 | `web/` | The site every player uses (TypeScript, Svelte, Vite) |
 | `web/src/lib/audio.ts` | Microphone, recording and calibration |
 | `web/src/lib/player.ts` | Playing a clip's sound in step with its video |

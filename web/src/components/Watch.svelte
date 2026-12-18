@@ -10,6 +10,10 @@
   import Caption from './Caption.svelte'
   import Fullscreen from './Fullscreen.svelte'
   import Steps from './Steps.svelte'
+  import ExportVideo from './ExportVideo.svelte'
+  import { fly } from 'svelte/transition'
+  import { flip } from 'svelte/animate'
+  import { ms, rise } from '../lib/motion'
 
   const game = $derived(net.state!)
   const clip = $derived(net.clip!)
@@ -31,7 +35,7 @@
 
   $effect(() => {
     mix = null
-    loadBuffer(`/session/${clip.id}/dubs/${game.dub}/mix.m4a?r=${game.mix_revision}`)
+    loadBuffer(clipFile(clip.id, `dubs/${game.dub}/mix.m4a`, game.mix_revision))
       .then((b) => (mix = b))
       .catch((e) => net.showError(`Could not load the dub: ${(e as Error).message}`))
   })
@@ -153,10 +157,12 @@
     <div class="video" bind:this={stage}>
       <!-- svelte-ignore a11y_media_has_caption -->
       <video bind:this={video} src={clipFile(clip.id, 'video.mp4', clip.revision)} preload="auto" playsinline muted></video>
-      {#if subtitles && speaking.length}
+      {#if subtitles}
         <div class="captions">
           {#each speaking as line (line.id)}
-            <Caption character={character(line.character)} text={line.text} clipId={clip.id} />
+            <div animate:flip={{ duration: ms(200) }} in:fly={rise(18, 260)} out:fly={rise(18, 220)}>
+              <Caption character={character(line.character)} text={line.text} clipId={clip.id} />
+            </div>
           {/each}
         </div>
       {/if}
@@ -188,8 +194,8 @@
       {/if}
       <label class="row">Volume <input type="range" min="0" max="1.5" step="0.05" bind:value={level} onchange={setVolume} /></label>
       <label class="row"><input type="checkbox" bind:checked={subtitles} /> Subtitles</label>
-      <a class="button small" href="/api/export" download>Download the video</a>
     </div>
+    <ExportVideo />
   </section>
 
   <aside class="stack">

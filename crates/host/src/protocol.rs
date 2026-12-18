@@ -162,6 +162,31 @@ pub struct DubVoice {
     pub lines: u32,
 }
 
+/// Extras for a downloaded video. All off gives the plain video.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(default)]
+#[ts(export)]
+pub struct ExportOptions {
+    /// Lines written on the picture, rising in and falling away.
+    pub subtitles: bool,
+    /// An opening card that says who voices which character.
+    pub intro: bool,
+    /// Scrolling end credits: white on black.
+    pub credits: bool,
+    /// The person's own text before the credits' cast list.
+    pub credits_above: String,
+    /// The person's own text after it.
+    pub credits_below: String,
+    /// How fast the credits roll: 1 is normal, 0.5 half as fast.
+    pub credits_speed: f64,
+}
+
+impl ExportOptions {
+    pub fn plain(&self) -> bool {
+        !self.subtitles && !self.intro && !self.credits
+    }
+}
+
 /// Everything every browser shows. Sent whole whenever it changes.
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[ts(export)]

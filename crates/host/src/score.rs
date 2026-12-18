@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 
 use crate::protocol::Segment;
 
@@ -21,20 +21,12 @@ pub struct Audio {
 }
 
 impl Audio {
-    /// Reads a WAV of any rate, mixing its channels down to one.
+    /// Reads a FLAC or WAV of any rate, mixing its channels down to one.
     pub fn read(path: &Path) -> Result<Self> {
-        let mut reader = hound::WavReader::open(path).with_context(|| format!("open {}", path.display()))?;
-        let spec = reader.spec();
-        let channels = spec.channels.max(1) as usize;
-        let interleaved: Vec<f32> = match (spec.sample_format, spec.bits_per_sample) {
-            (hound::SampleFormat::Float, _) => reader.samples::<f32>().collect::<Result<_, _>>()?,
-            (hound::SampleFormat::Int, bits) => {
-                let scale = (1i64 << (bits - 1)) as f32;
-                reader.samples::<i32>().map(|s| s.map(|s| s as f32 / scale)).collect::<Result<_, _>>()?
-            }
-        };
-        let samples = interleaved.chunks(channels).map(|c| c.iter().sum::<f32>() / channels as f32).collect();
-        Ok(Self { samples, rate: spec.sample_rate })
+        let sound = crate::sound::decode(path)?;
+        let channels = sound.channels;
+        let samples = sound.samples.chunks(channels).map(|c| c.iter().sum::<f32>() / channels as f32).collect();
+        Ok(Self { samples, rate: sound.rate })
     }
 
     pub fn length(&self) -> f64 {

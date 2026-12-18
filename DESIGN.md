@@ -117,7 +117,28 @@ A zip that any part of the project can read:
 - `subtitles.vtt`: the lines, for other players.
 
 AAC rather than Opus, because every browser (Safari too) decodes it. Opening a
-package makes the WAV files the host program works with.
+package makes the FLAC files the host program works with.
+
+## The host's files
+
+Kept so a person can find and change them (the data folder's README.txt says the same):
+
+- `clips/NAME/`: one folder per clip, named after its title: `manifest.json`,
+  `video.mp4`, `audio.m4a`, `poster.jpg`, `stills/`, and the sound the host program
+  works with as 44.1 kHz stereo FLAC (`original.flac`, and `voices.flac` and
+  `background.flac` once separated, with `.m4a` copies for browsers).
+- `clips/NAME/dubs/NAME/`: one folder per dub: `dub.json` (name, date), `mix.m4a`,
+  and `takes/`, a FLAC and a JSON per line named like
+  `03 Omni-Man - Listen to me Mark [LINE-ID].flac`. The id in brackets is how the
+  program finds a take; the rest is for people. The JSON says who recorded it, where
+  it starts, its level and score, and the line's character and words.
+- `models/` (downloaded models) and `uploads/` (emptied at start).
+
+Folder and take names follow the names in the app each time the host program
+starts; older layouts (dubs under `session/`, random folder names, WAVs) are put
+right then too. FLAC is lossless at about half the size of WAV. Files that are made
+again on demand (downloaded videos, part-written files, old 16 kHz copies for the
+speech model) are removed at start.
 
 A video with no sound still works: the lobby says so, and there is no background,
 guide or scoring. Takes go over silence.
@@ -132,9 +153,7 @@ guide or scoring. Takes go over silence.
    casts them. Characters nobody plays keep their original voice. The host picks the
    dub to record into: a new one, a saved one to add to, or a new one that starts
    with some characters' takes from a saved one ("Redo some characters"). Each dub is
-   a folder, `session/CLIP/dubs/ID/`, with `dub.json` (name, date), `takes/` (a WAV
-   and a JSON per line, with the player's name then), `mix.m4a` and `dub.mp4`. Dubs
-   are kept until deleted; one nobody recorded in is not. A mix is reused while no
+   a folder (see [The host's files](#the-hosts-files)). Dubs are kept until deleted; one nobody recorded in is not. A mix is reused while no
    take or line has changed since.
 3. **Calibrate.** Each player says "ta" with eight beeps, headphones on. The median
    delay from beep to voice is the time from sound out to microphone in, plus how the
@@ -149,7 +168,8 @@ guide or scoring. Takes go over silence.
    picked); both are kept in the player's browser. While recording, the
    player hears the background and the other characters' original voices; their own
    is taken out (or, without separation, turned down), unless they ask to hear it.
-   Takes go to the host program as WAV with the clip time of their first sample.
+   Takes go to the host program as WAV with the clip time of their first sample;
+   it keeps them as FLAC.
    Headphones are needed, or the microphone hears the clip.
 5. **Score.** The host program compares each take's loudness envelope with the
    original line's (correlation at the best shift within 0.3 s, less a little for
@@ -159,7 +179,17 @@ guide or scoring. Takes go over silence.
    short fades. Everyone watches together; the host plays, pauses and seeks. Playing or
    jumping sets the shared start time half a second ahead, so every browser
    schedules its sound for that same moment.
-7. **Export.** The dub as a video with the lines as a subtitle track.
+7. **Export.** The dub as a video with the lines as a subtitle track. Optional
+   extras, each drawn by ffmpeg's libass from an ASS file the host program writes,
+   in the Inter fonts that come with it: subtitles on the picture (each line moves up
+   into place and fades in from 0.1 s before it starts, then moves down and fades out
+   over 0.22 s after it ends; lines said at once stack), an opening card over a dark,
+   blurred still (title, then "PLAYER as CHARACTER" rows easing in one by one, about
+   3 to 5 s), and end credits (the person's text, the title, the cast with "Original
+   voice" for characters nobody played, the person's closing text) rolling up a black
+   screen at a tenth of the screen's height a second times the chosen speed. With any
+   extra the whole video is encoded again; the latest such video is kept until the
+   next one or the next start, so downloading it again is instant.
 
 Players never hear each other while recording. Over the internet that delay would
 throw off everyone's timing, so they record against the clip alone and hear the

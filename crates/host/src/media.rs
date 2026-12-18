@@ -26,8 +26,17 @@ pub fn tool(name: &str) -> PathBuf {
 
 /// Runs ffmpeg with `args`. With `duration`, reports progress (0 to 1) as
 /// ffmpeg works through that many seconds of output.
-pub async fn ffmpeg(args: &[String], duration: Option<f64>, mut progress: impl FnMut(f32)) -> Result<()> {
+pub async fn ffmpeg(args: &[String], duration: Option<f64>, progress: impl FnMut(f32)) -> Result<()> {
+    ffmpeg_in(None, args, duration, progress).await
+}
+
+/// Like [`ffmpeg`], run in the folder `dir`, so filters can name files there
+/// without escaping a full path.
+pub async fn ffmpeg_in(dir: Option<&Path>, args: &[String], duration: Option<f64>, mut progress: impl FnMut(f32)) -> Result<()> {
     let mut command = Command::new(tool("ffmpeg"));
+    if let Some(dir) = dir {
+        command.current_dir(dir);
+    }
     command.args(["-hide_banner", "-nostdin", "-y", "-v", "error"]);
     if duration.is_some() {
         command.args(["-progress", "pipe:1", "-nostats"]);
@@ -69,11 +78,13 @@ pub struct Probe {
     pub has_audio: bool,
     pub width: u32,
     pub height: u32,
+    /// The picture's frame rate as ffmpeg writes it, such as 30/1.
+    pub fps: String,
 }
 
 pub async fn probe(path: &Path) -> Result<Probe> {
     let output = Command::new(tool("ffprobe"))
-        .args(["-v", "error", "-show_entries", "format=duration:stream=codec_type,width,height", "-of", "json"])
+        .args(["-v", "error", "-show_entries", "format=duration:stream=codec_type,width,height,r_frame_rate", "-of", "json"])
         .arg(path)
         .output()
         .await
@@ -93,6 +104,11 @@ pub async fn probe(path: &Path) -> Result<Probe> {
         has_audio: has("audio"),
         width: size("width"),
         height: size("height"),
+        fps: video
+            .and_then(|v| v["r_frame_rate"].as_str())
+            .filter(|r| r.split('/').all(|n| n.parse::<u32>().is_ok_and(|n| n > 0)))
+            .unwrap_or("30/1")
+            .to_string(),
     })
 }
 
@@ -107,7 +123,7 @@ fn p(path: &Path) -> String {
 /// Converts any video into the files a clip needs, in `dir`:
 /// - video.mp4: H.264 and AAC, which every browser plays, at most 1920 wide
 /// - audio.m4a: its sound alone, for playback while recording
-/// - original.wav: its sound as 44.1 kHz stereo, for separation and scoring
+/// - original.flac: its sound as 44.1 kHz stereo, for separation and scoring
 /// - poster.jpg: a frame to show in the clip list
 pub async fn convert(source: &Path, dir: &Path, probe: &Probe, mut progress: impl FnMut(f32)) -> Result<()> {
     let video = dir.join("video.mp4");
@@ -146,15 +162,11 @@ pub async fn convert(source: &Path, dir: &Path, probe: &Probe, mut progress: imp
     poster(dir, probe.duration).await
 }
 
-/// audio.m4a and original.wav, from the clip's video.mp4.
+/// audio.m4a and original.flac, from the clip's video.mp4.
 async fn audio_files(dir: &Path) -> Result<()> {
     let video = dir.join("video.mp4");
     ffmpeg(&[s("-i"), p(&video), s("-vn"), s("-c:a"), s("copy"), p(&dir.join("audio.m4a"))], None, |_| {}).await?;
-    let wav = [s("-ac"), s("2"), s("-ar"), s("44100"), s("-c:a"), s("pcm_s16le")];
-    let mut args = vec![s("-i"), p(&video), s("-vn")];
-    args.extend(wav);
-    args.push(p(&dir.join("original.wav")));
-    ffmpeg(&args, None, |_| {}).await
+    decode_flac(&video, &dir.join("original.flac")).await
 }
 
 /// Makes a clip folder `to` from the part of clip folder `from` between
@@ -194,15 +206,13 @@ pub async fn cut(
     }
     if separated {
         for name in ["voices", "background"] {
-            let wav = to.join(format!("{name}.wav"));
-            let input = from.join(format!("{name}.wav"));
-            ffmpeg(
-                &[s("-ss"), ss.clone(), s("-i"), p(&input), s("-t"), t.clone(), s("-c:a"), s("pcm_s16le"), p(&wav)],
-                None,
-                |_| {},
-            )
-            .await?;
-            encode_m4a(&wav, &to.join(format!("{name}.m4a"))).await?;
+            let flac = to.join(format!("{name}.flac"));
+            let input = crate::sound::find(from, name);
+            let mut args = vec![s("-ss"), ss.clone(), s("-i"), p(&input), s("-t"), t.clone()];
+            args.extend(crate::sound::FLAC.map(s));
+            args.push(p(&flac));
+            ffmpeg(&args, None, |_| {}).await?;
+            encode_m4a(&flac, &to.join(format!("{name}.m4a"))).await?;
         }
     }
     poster(to, end - start).await
@@ -268,15 +278,17 @@ pub async fn join(parts: &[JoinPart], to: &Path, separated: bool, mut progress: 
             let mut graph = String::new();
             let mut inputs = String::new();
             for (i, part) in parts.iter().enumerate() {
-                args.extend([s("-i"), p(&part.dir.join(format!("{name}.wav")))]);
+                args.extend([s("-i"), p(&crate::sound::find(&part.dir, name))]);
                 graph += &audio_part(&format!("{i}:a"), true, part.duration, &format!("a{i}"));
                 inputs += &format!("[a{i}]");
             }
             graph += &format!("{inputs}concat=n={}:v=0:a=1[a]", parts.len());
-            let wav = to.join(format!("{name}.wav"));
-            args.extend([s("-filter_complex"), graph, s("-map"), s("[a]"), s("-c:a"), s("pcm_s16le"), p(&wav)]);
+            let flac = to.join(format!("{name}.flac"));
+            args.extend([s("-filter_complex"), graph, s("-map"), s("[a]")]);
+            args.extend(crate::sound::FLAC.map(s));
+            args.push(p(&flac));
             ffmpeg(&args, None, |_| {}).await?;
-            encode_m4a(&wav, &to.join(format!("{name}.m4a"))).await?;
+            encode_m4a(&flac, &to.join(format!("{name}.m4a"))).await?;
         }
     }
     poster(to, total).await
@@ -295,14 +307,12 @@ fn audio_part(input: &str, has_audio: bool, duration: f64, out: &str) -> String 
     }
 }
 
-/// 16 kHz mono, as the speech model wants.
-pub async fn speech_wav(input: &Path, out: &Path) -> Result<()> {
-    ffmpeg(
-        &[s("-i"), p(input), s("-ac"), s("1"), s("-ar"), s("16000"), s("-c:a"), s("pcm_s16le"), p(out)],
-        None,
-        |_| {},
-    )
-    .await
+/// 16 kHz mono FLAC, as the speech model wants.
+pub async fn speech_flac(input: &Path, out: &Path) -> Result<()> {
+    let mut args = vec![s("-i"), p(input), s("-ac"), s("1"), s("-ar"), s("16000")];
+    args.extend(crate::sound::FLAC.map(s));
+    args.push(p(out));
+    ffmpeg(&args, None, |_| {}).await
 }
 
 pub async fn poster(dir: &Path, duration: f64) -> Result<()> {
@@ -325,19 +335,17 @@ pub async fn poster(dir: &Path, duration: f64) -> Result<()> {
     .await
 }
 
-/// Encodes a WAV as AAC for browsers.
+/// Encodes a sound file as AAC for browsers.
 pub async fn encode_m4a(wav: &Path, out: &Path) -> Result<()> {
     ffmpeg(&[s("-i"), p(wav), s("-c:a"), s("aac"), s("-b:a"), s("192k"), p(out)], None, |_| {}).await
 }
 
-/// Decodes any audio to 44.1 kHz stereo WAV.
-pub async fn decode_wav(input: &Path, out: &Path) -> Result<()> {
-    ffmpeg(
-        &[s("-i"), p(input), s("-vn"), s("-ac"), s("2"), s("-ar"), s("44100"), s("-c:a"), s("pcm_s16le"), p(out)],
-        None,
-        |_| {},
-    )
-    .await
+/// Decodes any audio to 44.1 kHz stereo FLAC.
+pub async fn decode_flac(input: &Path, out: &Path) -> Result<()> {
+    let mut args = vec![s("-i"), p(input), s("-vn"), s("-ac"), s("2"), s("-ar"), s("44100")];
+    args.extend(crate::sound::FLAC.map(s));
+    args.push(p(out));
+    ffmpeg(&args, None, |_| {}).await
 }
 
 /// A recorded take, ready to mix.
@@ -378,7 +386,7 @@ pub async fn mix(clip: &Path, manifest: &Manifest, takes: &[MixTake<'_>], out: &
     let mut input;
     if manifest.has_audio {
         if manifest.separated {
-            args.extend([s("-i"), p(&clip.join("background.wav")), s("-i"), p(&clip.join("voices.wav"))]);
+            args.extend([s("-i"), p(&crate::sound::find(clip, "background")), s("-i"), p(&crate::sound::find(clip, "voices"))]);
             let _ = write!(filter, "[0:a]aformat=sample_rates=44100:channel_layouts=stereo[bg];");
             let _ = write!(
                 filter,
@@ -387,7 +395,7 @@ pub async fn mix(clip: &Path, manifest: &Manifest, takes: &[MixTake<'_>], out: &
             labels.extend([s("[bg]"), s("[orig]")]);
             input = 2;
         } else {
-            args.extend([s("-i"), p(&clip.join("original.wav"))]);
+            args.extend([s("-i"), p(&crate::sound::find(clip, "original"))]);
             let _ = write!(
                 filter,
                 "[0:a]aformat=sample_rates=44100:channel_layouts=stereo,volume='1-0.88*min(1,{inside})':eval=frame[orig];"

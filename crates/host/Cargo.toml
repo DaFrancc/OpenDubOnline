@@ -40,3 +40,4 @@ ts-rs = "12"
 ureq = { version = "3", features = ["platform-verifier"] }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 tokenizers = { version = "0.22", default-features = false, features = ["fancy-regex"] }
+claxon = "0.4.3"

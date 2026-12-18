@@ -24,7 +24,7 @@ use tokio::io::AsyncWriteExt;
 use tower_http::services::ServeDir;
 
 use crate::game::{Game, new_id, now_ms};
-use crate::protocol::{ClientMessage, CutRequest, JoinRequest, Line, ServerMessage};
+use crate::protocol::{ClientMessage, CutRequest, ExportOptions, JoinRequest, Line, ServerMessage};
 
 type Error = (StatusCode, String);
 
@@ -38,7 +38,6 @@ fn require_host(addr: &SocketAddr) -> Result<(), Error> {
 
 pub fn router(game: Arc<Game>) -> Router {
     let clips = ServeDir::new(&game.paths.clips);
-    let session = ServeDir::new(&game.paths.session);
     Router::new()
         .route("/ws", get(ws))
         .route("/api/clips", post(upload_video))
@@ -53,12 +52,12 @@ pub fn router(game: Arc<Game>) -> Router {
         .route("/api/speech-models", get(speech_models))
         .route("/api/clips/{id}/speakers", post(speakers))
         .route("/api/clips/{id}/cut", post(cut_clip))
-        .route("/api/takes/{line}", post(upload_take).layer(DefaultBodyLimit::max(64 << 20)))
+        .route("/api/takes/{line}", get(take_sound).post(upload_take).layer(DefaultBodyLimit::max(64 << 20)))
         .route("/api/compare/{line}", get(compare))
-        .route("/api/export", get(export))
+        .route("/api/export", get(export).post(export_with))
+        .route("/api/export/progress", get(export_progress))
         .layer(DefaultBodyLimit::max(16 << 20))
         .nest_service("/clips", clips)
-        .nest_service("/session", session)
         .with_state(game)
 }
 
@@ -371,9 +370,61 @@ async fn download_package(State(game): State<Arc<Game>>, Path(id): Path<String>)
     response
 }
 
-async fn export(State(game): State<Arc<Game>>) -> Result<Response, Error> {
-    let (path, name) = game.export().await.map_err(|e| bad(format!("{e:#}")))?;
+/// The chosen dub's take of a line, as it was recorded.
+async fn take_sound(State(game): State<Arc<Game>>, Path(line): Path<String>) -> Result<Response, Error> {
+    let path = game.take_sound(&line).ok_or((StatusCode::NOT_FOUND, "that line has no take".into()))?;
+    let kind = if path.extension().is_some_and(|e| e == "wav") { "audio/wav" } else { "audio/flac" };
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    file_response(&path, &name, kind).await
+}
+
+#[derive(Deserialize)]
+struct ExportQuery {
+    /// An export made by a POST to this route, with the name to save it as.
+    file: Option<String>,
+    name: Option<String>,
+}
+
+/// The plain video, or one made earlier with extras.
+async fn export(State(game): State<Arc<Game>>, Query(query): Query<ExportQuery>) -> Result<Response, Error> {
+    if let Some(file) = query.file {
+        let path = game.exported(&file).ok_or((StatusCode::NOT_FOUND, "that video is gone: make it again".into()))?;
+        let name: String = query
+            .name
+            .unwrap_or_else(|| "dub.mp4".into())
+            .chars()
+            .map(|c| if c.is_alphanumeric() || " -()._".contains(c) { c } else { '_' })
+            .collect();
+        return file_response(&path, &name, "video/mp4").await;
+    }
+    let (path, name) = game.export(&ExportOptions::default()).await.map_err(|e| bad(format!("{e:#}")))?;
     file_response(&path, &name, "video/mp4").await
+}
+
+/// Makes the video with the extras asked for; then the browser downloads it
+/// from the GET route, so it shows its own download progress.
+async fn export_with(
+    State(game): State<Arc<Game>>,
+    Json(options): Json<ExportOptions>,
+) -> Result<Json<serde_json::Value>, Error> {
+    let (path, name) = game.export(&options).await.map_err(|e| bad(format!("{e:#}")))?;
+    let file = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+    let url = if options.plain() {
+        "/api/export".to_string()
+    } else {
+        format!("/api/export?file={}&name={}", encode(&file), encode(&name))
+    };
+    Ok(Json(serde_json::json!({ "url": url, "name": name })))
+}
+
+async fn export_progress(State(game): State<Arc<Game>>) -> Json<serde_json::Value> {
+    Json(serde_json::json!({ "progress": game.export_progress() }))
+}
+
+fn encode(s: &str) -> String {
+    s.bytes()
+        .map(|b| if b.is_ascii_alphanumeric() || b"-._".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
+        .collect()
 }
 
 fn percent_decode(s: &str) -> String {

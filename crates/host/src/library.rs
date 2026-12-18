@@ -8,12 +8,12 @@
 //! | video.mp4 | the picture and sound, H.264 and AAC |
 //! | poster.jpg | a frame for the clip list |
 //! | audio.m4a | the sound alone, for playback while recording |
-//! | original.wav | the sound as 44.1 kHz stereo, for separation, scoring and mixing |
-//! | voices.wav, voices.m4a | the separated voices (after separation) |
-//! | background.wav, background.m4a | everything but the voices (after separation) |
+//! | original.flac | the sound as 44.1 kHz stereo, for separation, scoring and mixing |
+//! | voices.flac, voices.m4a | the separated voices (after separation) |
+//! | background.flac, background.m4a | everything but the voices (after separation) |
 //! | stills/ | pictures of the characters |
 //!
-//! A package (.odub) is a zip of the same files less the WAVs, which are made
+//! A package (.odub) is a zip of the same files less the FLACs, which are made
 //! again when it is opened, plus subtitles.vtt for other players.
 
 use std::io::{Read, Write};
@@ -214,7 +214,7 @@ pub async fn unpack(package: &Path, dir: &Path) -> Result<Manifest> {
     manifest.duration = probe.duration;
     manifest.has_audio = probe.has_audio;
     if probe.has_audio {
-        media::decode_wav(&dir.join("video.mp4"), &dir.join("original.wav")).await?;
+        media::decode_flac(&dir.join("video.mp4"), &dir.join("original.flac")).await?;
         if !dir.join("audio.m4a").exists() {
             media::ffmpeg(
                 &[
@@ -233,8 +233,8 @@ pub async fn unpack(package: &Path, dir: &Path) -> Result<Manifest> {
     }
     manifest.separated = probe.has_audio && dir.join("voices.m4a").exists() && dir.join("background.m4a").exists();
     if manifest.separated {
-        media::decode_wav(&dir.join("voices.m4a"), &dir.join("voices.wav")).await?;
-        media::decode_wav(&dir.join("background.m4a"), &dir.join("background.wav")).await?;
+        media::decode_flac(&dir.join("voices.m4a"), &dir.join("voices.flac")).await?;
+        media::decode_flac(&dir.join("background.m4a"), &dir.join("background.flac")).await?;
     }
     if !dir.join("poster.jpg").exists() {
         media::poster(dir, manifest.duration).await?;
