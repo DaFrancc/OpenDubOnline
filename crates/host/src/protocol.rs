@@ -163,14 +163,32 @@ pub struct DubVoice {
 }
 
 /// Extras for a downloaded video. All off gives the plain video.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(default)]
 #[ts(export)]
 pub struct ExportOptions {
-    /// Lines written on the picture, rising in and falling away.
+    /// The video's title, on the card, in the credits and in the file name;
+    /// empty for the clip's title.
+    pub title: String,
+    /// Names to use instead of the clip's and the dub's, by character id.
+    pub cast: BTreeMap<String, CastName>,
+    /// Lines written on the picture.
     pub subtitles: bool,
+    pub captions: CaptionOptions,
     /// An opening card that says who voices which character.
     pub intro: bool,
+    /// A line under the card's title, if any.
+    pub intro_tagline: String,
+    /// What is behind the card.
+    pub intro_background: IntroBackground,
+    /// How long the card shows, in seconds (3 to 12; 0 for 5).
+    pub intro_seconds: f64,
+    /// How the card gives way to the clip.
+    pub intro_transition: IntroTransition,
+    /// How long a cross-fade into the clip takes, in seconds (0.5 to 3).
+    pub intro_crossfade: f64,
+    /// "Made with OpenDubOnline" under the card.
+    pub intro_site_credit: bool,
     /// Scrolling end credits: white on black.
     pub credits: bool,
     /// The person's own text before the credits' cast list.
@@ -179,6 +197,145 @@ pub struct ExportOptions {
     pub credits_below: String,
     /// How fast the credits roll: 1 is normal, 0.5 half as fast.
     pub credits_speed: f64,
+    /// "Dubbed with OpenDubOnline" in the credits.
+    pub credits_site_credit: bool,
+}
+
+impl Default for ExportOptions {
+    fn default() -> Self {
+        Self {
+            title: String::new(),
+            cast: BTreeMap::new(),
+            subtitles: false,
+            captions: CaptionOptions::default(),
+            intro: false,
+            intro_tagline: String::new(),
+            intro_background: IntroBackground::default(),
+            intro_seconds: 5.0,
+            intro_transition: IntroTransition::default(),
+            intro_crossfade: 1.0,
+            intro_site_credit: true,
+            credits: false,
+            credits_above: String::new(),
+            credits_below: String::new(),
+            credits_speed: 1.0,
+            credits_site_credit: true,
+        }
+    }
+}
+
+/// A character's name and who played it, for one video; empty keeps the
+/// clip's name or the dub's players.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(default)]
+#[ts(export)]
+pub struct CastName {
+    pub name: String,
+    /// The players, as they should read: "Sam & Alex".
+    pub players: String,
+}
+
+/// How lines written on the picture look, and what they say.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(default)]
+#[ts(export)]
+pub struct CaptionOptions {
+    /// Whose name goes before the words.
+    pub names: CaptionNames,
+    /// The name in its character's colour.
+    pub colour_names: bool,
+    pub look: CaptionLook,
+    /// 1 is normal, 0.75 smaller, 1.5 bigger.
+    pub size: f64,
+    pub position: CaptionPosition,
+    pub motion: CaptionMotion,
+    /// Only the lines players recorded, not the ones left with their
+    /// original voice.
+    pub only_dubbed: bool,
+}
+
+impl Default for CaptionOptions {
+    fn default() -> Self {
+        Self {
+            names: CaptionNames::Character,
+            colour_names: true,
+            look: CaptionLook::Box,
+            size: 1.0,
+            position: CaptionPosition::Bottom,
+            motion: CaptionMotion::Rise,
+            only_dubbed: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum CaptionNames {
+    /// "Alice: words"
+    #[default]
+    Character,
+    /// "Hosty: words"
+    Player,
+    /// "Alice (Hosty): words"
+    Both,
+    /// Just the words.
+    None,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum CaptionLook {
+    /// On a dark rounded box with a bar of the character's colour, as on the site.
+    #[default]
+    Box,
+    /// White letters with a black outline, as on television.
+    Outline,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum CaptionPosition {
+    #[default]
+    Bottom,
+    Top,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum CaptionMotion {
+    /// Rise into place fading in; sink away fading out.
+    #[default]
+    Rise,
+    /// Fade in and out where they stand.
+    Fade,
+    /// Appear and go at once.
+    None,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum IntroBackground {
+    /// A still from the clip, blurred and darkened.
+    #[default]
+    Clip,
+    /// The site's own dark background.
+    Plain,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum IntroTransition {
+    /// The card stands on its own: it fades to black, then the clip starts.
+    #[default]
+    Separate,
+    /// The card dissolves into the start of the clip.
+    Crossfade,
 }
 
 impl ExportOptions {

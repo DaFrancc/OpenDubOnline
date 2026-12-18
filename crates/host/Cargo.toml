@@ -41,3 +41,5 @@ ureq = { version = "3", features = ["platform-verifier"] }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 tokenizers = { version = "0.22", default-features = false, features = ["fancy-regex"] }
 claxon = "0.4.3"
+ttf-parser = "0.25.1"
+qrcode = { version = "0.15.0", default-features = false }

@@ -56,6 +56,7 @@ pub fn router(game: Arc<Game>) -> Router {
         .route("/api/compare/{line}", get(compare))
         .route("/api/export", get(export).post(export_with))
         .route("/api/export/progress", get(export_progress))
+        .route("/api/export/intro-preview", post(intro_preview))
         .layer(DefaultBodyLimit::max(16 << 20))
         .nest_service("/clips", clips)
         .with_state(game)
@@ -415,6 +416,12 @@ async fn export_with(
         format!("/api/export?file={}&name={}", encode(&file), encode(&name))
     };
     Ok(Json(serde_json::json!({ "url": url, "name": name })))
+}
+
+/// A picture of the opening card as it would be made.
+async fn intro_preview(State(game): State<Arc<Game>>, Json(options): Json<ExportOptions>) -> Result<Response, Error> {
+    let jpeg = game.preview_intro(&options).await.map_err(|e| bad(format!("{e:#}")))?;
+    Ok(([(header::CONTENT_TYPE, "image/jpeg"), (header::CACHE_CONTROL, "no-store")], jpeg).into_response())
 }
 
 async fn export_progress(State(game): State<Arc<Game>>) -> Json<serde_json::Value> {

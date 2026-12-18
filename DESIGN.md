@@ -181,13 +181,19 @@ guide or scoring. Takes go over silence.
    schedules its sound for that same moment.
 7. **Export.** The dub as a video with the lines as a subtitle track. Optional
    extras, each drawn by ffmpeg's libass from an ASS file the host program writes,
-   in the Inter fonts that come with it: subtitles on the picture (each line moves up
-   into place and fades in from 0.1 s before it starts, then moves down and fades out
-   over 0.22 s after it ends; lines said at once stack), an opening card over a dark,
-   blurred still (title, then "PLAYER as CHARACTER" rows easing in one by one, about
-   3 to 5 s), and end credits (the person's text, the title, the cast with "Original
-   voice" for characters nobody played, the person's closing text) rolling up a black
-   screen at a tenth of the screen's height a second times the chosen speed. With any
+   in the Inter fonts that come with it. Subtitles on the picture: one rounded box per
+   line with a stripe in the character's colour, or outlined text; each line moves
+   up into place and fades in, then sinks and fades. A line that is still showing
+   when the next starts leaves at once so the new one takes its place, unless the
+   two overlap by more than 0.3 s; then they stack. The opening card copies the
+   site's panels (colours, rounded corners, ringed avatars) over a blurred still or
+   plain dark, and either fades to black or cross-fades (ffmpeg's xfade and
+   acrossfade) into the clip. End credits are the usual kind: centred text, the cast
+   as right-aligned character and left-aligned bold name, rolling up a black screen
+   at a tenth of the screen's height a second times the chosen speed. The site
+   credit (on by default) adds the project's link and a QR code for it, drawn as
+   ASS vector shapes from the qrcode crate. Title, character and player names can be
+   replaced for one export; the replacements are kept in the browser per clip. With any
    extra the whole video is encoded again; the latest such video is kept until the
    next one or the next start, so downloading it again is instant.
 

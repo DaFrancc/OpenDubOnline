@@ -38,10 +38,20 @@ Windows and macOS are all untried.
 - Watch the result together: it starts at the same moment on every screen, the
   host plays, pauses and seeks for everyone, and each player's average
   score is shown. Subtitles, full screen, and download it as a video.
-- Extras for the downloaded video, each optional: subtitles drawn on the picture
-  (each line rises in and fades up as it starts, then sinks and fades as it ends),
-  an opening card saying who voices which character, and rolling end credits in
-  white on black, with your own text above and below the cast and a speed setting.
+- Extras for the downloaded video, each optional:
+  - Subtitles drawn on the picture. You choose the name before each line (character,
+    player, both or none), a dark box or an outline, the size, top or bottom, and
+    whether lines rise in, fade or just cut. A line gives way to the next one rather
+    than stacking, unless the two are said together.
+  - An opening card in the site's style saying who plays which character, over a
+    blurred frame or plain dark, with a preview. It can fade to black before the clip
+    or cross-fade into its start, for as long as you like.
+  - Rolling end credits as films have them: white on black, the title, the cast in
+    two columns, your own text above and below, and a speed setting.
+  - A credit for OpenDubOnline with a link and QR code to this page on the card and
+    in the credits. It is on unless you turn it off.
+  - A new title, character names and "played by" names for the video, without
+    changing the clip or the dub.
 - Everything the host keeps is in plain folders you can look through and edit: each
   clip in a folder named after it, its dubs inside it, and each take named after its
   line ("03 Omni-Man - Listen to me Mark [id].flac"). A README.txt in the data folder

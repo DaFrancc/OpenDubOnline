@@ -1559,14 +1559,15 @@ impl Game {
                     }
                 }
             }
-            let voices = self.voices(&manifest);
+            let (named, voices, players) = self.named(&clip, &manifest, options);
             let part = out.with_extension("part.mp4");
             *self.export_progress.lock().unwrap() = Some(0.0);
             let made = crate::export::export(
                 &self.paths.clip(&clip),
                 &mix,
-                &manifest,
+                &named,
                 &voices,
+                &players,
                 options,
                 &part,
                 |p| *self.export_progress.lock().unwrap() = Some(p),
@@ -1580,7 +1581,12 @@ impl Game {
             std::fs::rename(&part, &out)?;
         }
         let dub_name = read_dub_meta(&session).map_or_else(|| "dub".to_string(), |m| m.name);
-        let name: String = format!("{} ({dub_name})", manifest.title)
+        let name = if options.title.trim().is_empty() {
+            format!("{} ({dub_name})", manifest.title)
+        } else {
+            options.title.trim().to_string()
+        };
+        let name: String = name
             .chars()
             .map(|c| if c.is_alphanumeric() || " -()".contains(c) { c } else { '_' })
             .collect();
@@ -1592,6 +1598,17 @@ impl Game {
         let (clip, _) = self.current_clip()?;
         let dub = self.read(|g| g.state.dub.clone())?;
         crate::layout::take_sound(&self.paths.takes(&clip, &dub), line)
+    }
+
+    /// A picture of the opening card with `options`, as a JPEG.
+    pub async fn preview_intro(&self, options: &ExportOptions) -> Result<Vec<u8>> {
+        let (clip, manifest) = self.current_clip().ok_or_else(|| anyhow!("no clip is chosen"))?;
+        let (named, voices, _) = self.named(&clip, &manifest, options);
+        let out = self.paths.uploads.join(format!("preview-{}.jpg", new_id()));
+        let made = crate::export::preview_intro(&self.paths.clip(&clip), &named, &voices, options, &out).await;
+        let bytes = made.and_then(|_| Ok(std::fs::read(&out)?));
+        let _ = std::fs::remove_file(&out);
+        bytes
     }
 
     /// How far the export being made has got, if one is.
@@ -1610,9 +1627,36 @@ impl Game {
         (ok && path.exists()).then_some(path)
     }
 
+    /// The clip and its cast as the video should name them: the dub's
+    /// players, with any names in `options` put in their place.
+    fn named(
+        &self,
+        clip: &str,
+        manifest: &Manifest,
+        options: &ExportOptions,
+    ) -> (Manifest, Vec<crate::export::Voice>, crate::export::Players) {
+        let mut voices = self.voices(clip, manifest);
+        let mut players: crate::export::Players = self.read(|g| {
+            g.takes
+                .iter()
+                .map(|(line, take)| {
+                    let name = if take.name.is_empty() {
+                        g.state.players.iter().find(|p| p.id == take.player).map_or("Someone", |p| &p.name).to_string()
+                    } else {
+                        take.name.clone()
+                    };
+                    (line.clone(), name)
+                })
+                .collect()
+        });
+        let named = crate::export::rename(manifest, &mut voices, &mut players, options);
+        (named, voices, players)
+    }
+
     /// Who voiced each character with lines in the chosen dub, most lines
     /// first; nobody for a character left with its original voice.
-    fn voices(&self, manifest: &Manifest) -> Vec<crate::export::Voice> {
+    fn voices(&self, clip: &str, manifest: &Manifest) -> Vec<crate::export::Voice> {
+        let stills = self.paths.clip(clip).join("stills");
         self.read(|g| {
             manifest
                 .characters
@@ -1634,9 +1678,11 @@ impl Game {
                     }
                     counts.sort_by_key(|c| std::cmp::Reverse(c.1));
                     crate::export::Voice {
+                        id: c.id.clone(),
                         character: c.name.clone(),
                         color: c.color.clone(),
                         names: counts.into_iter().map(|(n, _)| n).collect(),
+                        still: c.still.as_ref().map(|s| stills.join(s)).filter(|p| p.is_file()),
                     }
                 })
                 .collect()

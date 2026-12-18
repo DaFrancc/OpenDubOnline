@@ -1823,6 +1823,7 @@ dependencies = [
  "hound",
  "mime_guess",
  "ort",
+ "qrcode",
  "rand",
  "rcgen",
  "rust-embed",
@@ -1837,6 +1838,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "ts-rs",
+ "ttf-parser",
  "ureq",
  "zip",
 ]
@@ -2056,6 +2058,12 @@ name = "pulp-wasm-simd-flag"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1d8f70e07b9c3962945a74e59ca1c511bba65b6419468acc217c457d93f3c740"
+
+[[package]]
+name = "qrcode"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ace1a365f55004297f2cf24acfd96d02966246ca423385273b58a7dc873ee14d"
 
 [[package]]
 name = "quote"
@@ -3147,6 +3155,12 @@ dependencies = [
  "syn 2.0.119",
  "termcolor",
 ]
+
+[[package]]
+name = "ttf-parser"
+version = "0.25.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31"
 
 [[package]]
 name = "tungstenite"

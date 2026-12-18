@@ -129,7 +129,24 @@
     net.send({ type: 'playback', playing: playback.playing, position })
   }
 
-  const speaking = $derived(manifest?.lines.filter((l) => now >= l.start && now <= l.end + 0.2) ?? [])
+  /** Lines on screen now. A line gives way as soon as the next one starts,
+   * so captions stay low, unless the two are said together. */
+  const speaking = $derived.by(() => {
+    const on = manifest?.lines.filter((l) => now >= l.start && now <= l.end + 0.2) ?? []
+    return on.filter((l) => !on.some((m) => m !== l && m.start > l.start && m.start >= l.end - 0.3))
+  })
+
+  /** A caption on its way out stops taking room, so the next line takes its
+   * place at once; it stays where it was while it fades away. */
+  function leave(node: HTMLElement) {
+    const box = node.parentElement
+    if (box) {
+      const bottom = box.clientHeight - node.offsetTop - node.offsetHeight
+      const { offsetLeft: left, offsetWidth: width } = node
+      Object.assign(node.style, { position: 'absolute', left: `${left}px`, width: `${width}px`, bottom: `${bottom}px` })
+    }
+    return fly(node, rise(10, 180))
+  }
   const dub = $derived(game.dubs.find((d) => d.id === game.dub))
   const sorted = $derived([...(manifest?.lines ?? [])].sort((a, b) => a.start - b.start))
 
@@ -143,6 +160,25 @@
     return [...by]
       .map(([player, scores]) => ({ player, score: Math.round(scores.reduce((a, b) => a + b, 0) / scores.length), lines: scores.length }))
       .sort((a, b) => b.score - a.score)
+  })
+
+  /** Each character with lines, and who played it in this dub (most lines
+   * first), for the download's names. */
+  const roles = $derived.by(() => {
+    if (!manifest) return []
+    return manifest.characters
+      .filter((c) => manifest.lines.some((l) => l.character === c.id))
+      .map((c) => {
+        const counts = new Map<string, number>()
+        for (const line of manifest.lines.filter((l) => l.character === c.id)) {
+          const take = game.takes[line.id]
+          if (!take) continue
+          const who = take.name || playerName(take.player)
+          counts.set(who, (counts.get(who) ?? 0) + 1)
+        }
+        const players = [...counts].sort((a, b) => b[1] - a[1]).map(([who]) => who)
+        return { id: c.id, name: c.name, color: c.color, players: players.join(' & ') }
+      })
   })
 
   function character(id: string) {
@@ -160,7 +196,7 @@
       {#if subtitles}
         <div class="captions">
           {#each speaking as line (line.id)}
-            <div animate:flip={{ duration: ms(200) }} in:fly={rise(18, 260)} out:fly={rise(18, 220)}>
+            <div animate:flip={{ duration: ms(200) }} in:fly={rise(18, 260)} out:leave>
               <Caption character={character(line.character)} text={line.text} clipId={clip.id} />
             </div>
           {/each}
@@ -195,7 +231,7 @@
       <label class="row">Volume <input type="range" min="0" max="1.5" step="0.05" bind:value={level} onchange={setVolume} /></label>
       <label class="row"><input type="checkbox" bind:checked={subtitles} /> Subtitles</label>
     </div>
-    <ExportVideo />
+    <ExportVideo title={manifest?.title ?? clip.title} clipId={clip.id} {roles} />
   </section>
 
   <aside class="stack">
