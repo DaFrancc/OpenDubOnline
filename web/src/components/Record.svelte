@@ -26,7 +26,11 @@
   let busy = $state<{ kind: 'listen' | 'record' | 'playback' | 'upload'; line: string } | null>(null)
   let segment: Segment | null = null
   let now = $state(0)
-  let guide = $state(false)
+  /** What plays while recording: everything (the original voice as a guide),
+   *  everything but the character's voice, or nothing at all. */
+  type Hear = 'all' | 'background' | 'nothing'
+  let hear = $state<Hear>((localStorage.getItem('opendub.hear') as Hear) ?? 'background')
+  $effect(() => localStorage.setItem('opendub.hear', hear))
   let duck = $state(0.15)
   let comparisons = $state<Record<string, Comparison>>({})
   let frame = 0
@@ -111,7 +115,9 @@
       return
     }
     const delay = savedLatency() ?? guessedLatency()
-    const tracks = clipTracks(clipAudio, guide ? [] : [lineWindow(line)], duck)
+    const sound = clipTracks(clipAudio, hear === 'all' ? [] : [lineWindow(line)], duck)
+    // Silent still plays the tracks, at no volume, so the timing is the same.
+    const tracks = hear === 'nothing' ? sound.map((t) => ({ ...t, gain: 0, duck: 0 })) : sound
     busy = { kind: 'record', line: line.id }
     recorder.start()
     const from = runUp(manifest, line)
@@ -169,10 +175,16 @@
   /** The graph is explained under the first take that has one. */
   const explained = $derived(mine.find((l) => comparisons[l.id] && game.takes[l.id])?.id)
 
-  function countdown(line: Line, t: number): string {
+  /** The countdown to a line: the second (3, 2, 1) and how much of it is
+   *  left, then "Now" while the line runs. */
+  function countdown(line: Line, t: number): { n: number; left: number } | 'now' | null {
     const left = line.start - t
-    if (left > 0) return left > 3 ? '' : String(Math.ceil(left))
-    return t <= line.end ? 'Now' : ''
+    if (left > 3) return null
+    if (left > 0) {
+      const n = Math.ceil(left)
+      return { n, left: left - (n - 1) }
+    }
+    return t <= line.end ? 'now' : null
   }
 </script>
 
@@ -188,11 +200,35 @@
         <div class="overlay" class:recording={busy.kind === 'record'}>
           {#if busy.kind === 'record'}<span class="rec">● REC</span>{/if}
           {#if busy.kind === 'upload'}<span class="rec">Sending…</span>{/if}
-          {#if busy.kind === 'record'}<div class="count">{countdown(active, now)}</div>{/if}
+          {#if busy.kind === 'record'}
+            {@const cue = countdown(active, now)}
+            {#if cue}
+              <div class="count">
+                {#if cue === 'now'}
+                  <span class="now">Now</span>
+                {:else}
+                  <div class="dial" style:--sweep="{cue.left * 360}deg"><span>{cue.n}</span></div>
+                {/if}
+              </div>
+            {/if}
+          {/if}
           <div class="line" style:--color={ch?.color}>
             <b>{ch?.name}:</b>
             {active.text}
-            <div class="bar"><div style:width="{progress * 100}%"></div></div>
+            {#if manifest}
+              {@const from = runUp(manifest, active)}
+              {@const to = runOut(manifest, active)}
+              {@const at = (t: number) => `${Math.min(100, Math.max(0, ((t - from) / (to - from)) * 100))}%`}
+              <div class="lane" title="The line's run-up, the line itself (coloured) and what follows it">
+                {#each [3, 2, 1] as s (s)}
+                  {#if active.start - s > from}<span class="sec" style:left={at(active.start - s)}>{s}</span>{/if}
+                {/each}
+                <div class="speak" style:left={at(active.start)} style:width="calc({at(active.end)} - {at(active.start)})">
+                  <div style:width="{progress * 100}%"></div>
+                </div>
+                <div class="head" style:left={at(now)}></div>
+              </div>
+            {/if}
           </div>
         </div>
       {/if}
@@ -204,10 +240,19 @@
       </div>
       <div class="row small">
         {#if manifest?.has_audio}
-          <label class="row" title="Play the original voice in your headphones as a guide. It isn't recorded."
-            ><input type="checkbox" bind:checked={guide} /> Hear the original voice while I record</label
-          >
-          {#if !manifest.separated && !guide}
+          <fieldset class="row hear">
+            <legend>While recording, hear:</legend>
+            <label class="row" title="The clip as it is, with your character's own voice as a guide (it isn't recorded)">
+              <input type="radio" bind:group={hear} value="all" /> Everything
+            </label>
+            <label class="row" title="The clip without your character's voice, so you hear the music and effects">
+              <input type="radio" bind:group={hear} value="background" /> All but my character
+            </label>
+            <label class="row" title="No sound at all while recording">
+              <input type="radio" bind:group={hear} value="nothing" /> Nothing
+            </label>
+          </fieldset>
+          {#if !manifest.separated && hear === 'background'}
             <label class="row" title="How loud the clip's own sound plays during your lines"
               >Clip sound during my lines <input type="range" min="0" max="0.5" step="0.05" bind:value={duck} /></label
             >
@@ -367,14 +412,88 @@
   .line b {
     color: var(--color, var(--accent));
   }
-  .bar {
-    height: 3px;
-    margin-top: 0.4rem;
-    background: rgb(255 255 255 / 0.15);
+  /* The line's own little timeline: run-up, the line, what follows. */
+  .lane {
+    position: relative;
+    height: 10px;
+    margin: 0.9rem 0 0.2rem;
+    border-radius: 5px;
+    background: rgb(255 255 255 / 0.12);
   }
-  .bar div {
+  .speak {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    border-radius: 5px;
+    background: color-mix(in srgb, var(--color, var(--accent)) 40%, transparent);
+    overflow: hidden;
+  }
+  .speak div {
     height: 100%;
     background: var(--color, var(--accent));
+  }
+  .sec {
+    position: absolute;
+    bottom: 12px;
+    transform: translateX(-50%);
+    font-size: 0.7rem;
+    font-weight: 700;
+    color: rgb(255 255 255 / 0.7);
+  }
+  .sec::after {
+    content: '';
+    position: absolute;
+    left: 50%;
+    top: 100%;
+    width: 1px;
+    height: 12px;
+    background: rgb(255 255 255 / 0.5);
+  }
+  .head {
+    position: absolute;
+    top: -4px;
+    bottom: -4px;
+    width: 3px;
+    margin-left: -1px;
+    border-radius: 2px;
+    background: #fff;
+    box-shadow: 0 0 6px rgb(0 0 0 / 0.6);
+  }
+  /* A film-leader countdown: the shaded wedge sweeps away over each second. */
+  .dial {
+    width: 9rem;
+    height: 9rem;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    border: 4px solid rgb(255 255 255 / 0.85);
+    background:
+      linear-gradient(rgb(255 255 255 / 0.5), rgb(255 255 255 / 0.5)) center / 2px 100% no-repeat,
+      linear-gradient(rgb(255 255 255 / 0.5), rgb(255 255 255 / 0.5)) center / 100% 2px no-repeat,
+      conic-gradient(rgb(255 255 255 / 0.35) var(--sweep), rgb(10 8 14 / 0.35) 0);
+    box-shadow: 0 2px 16px rgb(0 0 0 / 0.5);
+  }
+  .dial span {
+    font-size: 4.5rem;
+    line-height: 1;
+    text-shadow: 0 2px 10px rgb(0 0 0 / 0.8);
+  }
+  .now {
+    padding: 0.1em 0.5em;
+    border-radius: 12px;
+    background: var(--bad);
+    font-size: 3.5rem;
+  }
+  .hear {
+    border: none;
+    padding: 0;
+    margin: 0;
+    gap: 0.6rem;
+  }
+  .hear legend {
+    float: left;
+    margin-right: 0.2rem;
+    color: var(--muted);
   }
   .take {
     border: 1px solid var(--line);

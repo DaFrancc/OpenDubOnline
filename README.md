@@ -31,7 +31,9 @@ Windows and macOS are all untried.
   into one. Lines, cuts and characters come along.
 - Players join with a name, do a ten-second sound check so their voice lines up, and
   pick characters; the host can drag players onto characters.
-- Record lines against the clip with a countdown, hear them back, retake, and see how
+- Record lines against the clip with a film-leader countdown and a little timeline of
+  the line's run-up, the line and what follows; choose to hear everything, all but
+  your character, or nothing while recording. Hear takes back, retake, and see how
   well each matches the original.
 - Watch the result together, in step, with subtitles, and download it as a video.
 - Export clips to share as `.odub` files, and open shared ones (drop them on the clip

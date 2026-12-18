@@ -185,8 +185,7 @@ try {
   // Round 1: each player's microphone hears the original line (the guide is
   // on), so the takes must line up with the original exactly.
   async function recordAll(page, { guide, perform }) {
-    const box = page.getByLabel('Hear the original voice while I record')
-    if ((await box.isChecked()) !== guide) await box.click()
+    await page.getByLabel(guide ? 'Everything' : 'All but my character', { exact: true }).check()
     const takes = page.locator('.take')
     const count = await takes.count()
     for (let i = 0; i < count; i++) {
@@ -194,6 +193,12 @@ try {
       const text = (await take.locator('.text').innerText()).trim()
       const index = truth.lines.findIndex((l) => l.text === text)
       await take.getByRole('button', { name: /Record|Try again/ }).click()
+      if (i === 0 && page === friendPage && !perform) {
+        // The countdown dial, part way through a second.
+        await page.locator('.dial').waitFor({ timeout: 15000 })
+        await page.waitForTimeout(400)
+        await shot(page, '4-countdown-friend')
+      }
       if (perform) {
         // Speak (play the performer's voice) when the line's cue comes up.
         await page.locator('.count', { hasText: 'Now' }).waitFor({ timeout: 15000 })
