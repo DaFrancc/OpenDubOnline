@@ -1,6 +1,9 @@
 <script lang="ts">
   import { net } from '../lib/net.svelte'
   import type { DubSummary } from '../protocol/DubSummary'
+  import { fly, slide } from 'svelte/transition'
+  import { flip } from 'svelte/animate'
+  import { ms, rise } from '../lib/motion'
 
   /** A clip's saved dubs: start a new one, continue one, redo some of its
    *  characters in a new one, watch, rename or delete. Only the host chooses;
@@ -49,7 +52,7 @@
   {/if}
   {#each game.dubs as dub (dub.id)}
     {@const on = game.dub === dub.id}
-    <div class="dub" class:on>
+    <div class="dub" class:on in:fly={rise(10)} out:slide={{ duration: ms(200) }} animate:flip={{ duration: ms(250) }}>
       <div class="row spread">
         {#if renaming === dub.id}
           <form class="row" onsubmit={(e) => (e.preventDefault(), rename(dub))}>
@@ -84,7 +87,7 @@
           >
         </div>
         {#if redoing === dub.id}
-          <div class="redo stack">
+          <div class="redo stack" transition:slide={{ duration: ms(220) }}>
             <span class="small">Keep these characters' takes. The others are recorded again in a new dub; "{dub.name}" stays as it is.</span>
             {#each dub.voices as v (v.character)}
               <label class="row small"><input type="checkbox" bind:group={keep} value={v.character} /> Keep {name(v.character)} <span class="muted">({v.names}, {v.lines} lines)</span></label>
@@ -110,6 +113,13 @@
     border: 1px solid var(--line);
     background: var(--panel-2);
     text-align: left;
+    transition:
+      border-color 0.2s,
+      box-shadow 0.25s,
+      background-color 0.2s;
+  }
+  .dub:hover {
+    border-color: color-mix(in srgb, var(--line) 50%, var(--muted));
   }
   .dub.on {
     border-color: var(--accent);

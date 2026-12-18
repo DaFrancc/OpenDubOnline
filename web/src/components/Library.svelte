@@ -198,9 +198,19 @@
     border-radius: 10px;
     border: 1px solid var(--line);
     background: var(--panel-2);
+    transition:
+      border-color 0.2s,
+      box-shadow 0.25s,
+      transform 0.2s var(--ease);
+  }
+  .clip:hover {
+    border-color: color-mix(in srgb, var(--line) 50%, var(--muted));
+    transform: translateY(-1px);
+    box-shadow: 0 10px 24px -14px rgb(0 0 0 / 0.8);
   }
   .clip.chosen {
     border-color: var(--accent);
+    box-shadow: 0 0 0 1px var(--accent), 0 10px 30px -14px color-mix(in srgb, var(--accent) 70%, transparent);
   }
   .clip img,
   .placeholder {

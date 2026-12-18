@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy } from 'svelte'
   import { net, clipFile, playerName } from '../lib/net.svelte'
-  import { Recorder, encodeWav, toBuffer, loadBuffer, savedLatency, guessedLatency, unlockAudio } from '../lib/audio'
+  import { Recorder, OutputMeter, takeDelay, encodeWav, toBuffer, loadBuffer, savedLatency, unlockAudio } from '../lib/audio'
   import { playSegment, type Segment, type Track } from '../lib/player'
   import { runUp, runOut, timing, saveTiming, window as lineWindow, loadClipAudio, clipTracks, type ClipAudio } from '../lib/clip.svelte'
   import { clock } from '../lib/format'
@@ -12,6 +12,9 @@
   import Score from './Score.svelte'
   import Countdown from './Countdown.svelte'
   import Caption from './Caption.svelte'
+  import Steps from './Steps.svelte'
+  import { slide } from 'svelte/transition'
+  import { ms } from '../lib/motion'
 
   let { calibrate }: { calibrate: () => void } = $props()
 
@@ -70,7 +73,11 @@
     return manifest?.characters.find((c) => c.id === id)
   }
 
+  /** Measures the output delay while a take is recorded. */
+  let meter: OutputMeter | null = null
+
   function follow() {
+    meter?.sample()
     if (segment) now = segment.clipTime()
     frame = requestAnimationFrame(follow)
   }
@@ -117,11 +124,11 @@
       net.showError(`The microphone did not start: ${(e as Error).message}`)
       return
     }
-    const delay = savedLatency() ?? guessedLatency()
     const sound = clipTracks(clipAudio, hear === 'all' ? [] : [lineWindow(line)], duck)
     // Silent still plays the tracks, at no volume, so the timing is the same.
     const tracks = hear === 'nothing' ? sound.map((t) => ({ ...t, gain: 0, duck: 0 })) : sound
     busy = { kind: 'record', line: line.id }
+    meter = new OutputMeter()
     recorder.start()
     const from = runUp(manifest, line)
     segment = playSegment(tracks, from, runOut(manifest, line), video, 0.3)
@@ -133,6 +140,8 @@
       await recorder.stop()
       return
     }
+    const delay = takeDelay(meter.average)
+    meter = null
     // Keep listening for the delay, so the end of the line is not cut off.
     await new Promise((r) => setTimeout(r, (delay + 0.1) * 1000))
     const recording = await recorder.stop()
@@ -191,6 +200,8 @@
   }
 </script>
 
+<Steps at={2} />
+
 <div class="record">
   <section class="stack">
     <div class="stage stack">
@@ -201,8 +212,8 @@
         {@const ch = character(active.character)}
         {@const progress = Math.min(1, Math.max(0, (now - active.start) / (active.end - active.start)))}
         <div class="overlay" class:recording={busy.kind === 'record'}>
-          {#if busy.kind === 'record'}<span class="rec">● REC</span>{/if}
-          {#if busy.kind === 'upload'}<span class="rec">Sending…</span>{/if}
+          {#if busy.kind === 'record'}<span class="rec"><i></i> REC</span>{/if}
+          {#if busy.kind === 'upload'}<span class="rec sending"><span class="spinner"></span> Sending…</span>{/if}
           {#if busy.kind === 'record'}
             {@const cue = countdown(active, now)}
             {#if cue}
@@ -315,7 +326,7 @@
             <span class="muted small">Recorded by {take.name || playerName(take.player)}{game.players.some((p) => p.id === take.player) ? '' : ', kept from an earlier dub'}</span>
           {/if}
           {#if comparisons[line.id] && take}
-            <Envelope comparison={comparisons[line.id]} color={ch?.color} />
+            <div transition:slide={{ duration: ms(250) }}><Envelope comparison={comparisons[line.id]} color={ch?.color} /></div>
             {#if line.id === explained}<span class="muted small legend">Grey is the original, the line is you: the closer they follow each other, the better the timing.</span>{/if}
           {/if}
           <div class="row">
@@ -415,8 +426,24 @@
     background: var(--bad);
     font-weight: 700;
     font-size: 0.8rem;
-    padding: 0.15em 0.6em;
-    border-radius: 4px;
+    letter-spacing: 0.06em;
+    padding: 0.2em 0.65em;
+    border-radius: 6px;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4em;
+    box-shadow: 0 4px 14px -4px rgb(0 0 0 / 0.6);
+    animation: fade-in 0.2s ease-out;
+  }
+  .rec i {
+    width: 0.55em;
+    height: 0.55em;
+    border-radius: 50%;
+    background: #fff;
+    animation: pulse 1s ease-in-out infinite;
+  }
+  .rec.sending {
+    background: rgb(10 8 14 / 0.85);
   }
   .count {
     position: absolute;
@@ -480,6 +507,17 @@
     border-radius: 12px;
     background: var(--bad);
     font-size: 3.5rem;
+    box-shadow: 0 0 40px -6px var(--bad);
+    animation: now-in 0.25s cubic-bezier(0.3, 1.6, 0.5, 1);
+  }
+  @keyframes now-in {
+    from {
+      transform: scale(0.6);
+      opacity: 0;
+    }
+  }
+  .overlay.recording {
+    animation: fade-in 0.2s ease-out;
   }
   .timing {
     gap: 0.6rem;
@@ -503,9 +541,13 @@
     display: flex;
     flex-direction: column;
     gap: 0.5rem;
+    transition:
+      border-color 0.25s,
+      box-shadow 0.3s;
   }
   .take.current {
     border-color: var(--accent);
+    box-shadow: 0 0 0 1px var(--accent);
   }
   .howto {
     padding: 0.6rem 0.8rem;

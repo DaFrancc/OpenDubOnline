@@ -3,6 +3,10 @@
   import Library from './Library.svelte'
   import CharacterAvatar from './CharacterAvatar.svelte'
   import Dubs from './Dubs.svelte'
+  import Steps from './Steps.svelte'
+  import { fly, scale } from 'svelte/transition'
+  import { flip } from 'svelte/animate'
+  import { ms, rise } from '../lib/motion'
 
   let { edit, calibrate }: { edit: (id: string) => void; calibrate: () => void } = $props()
 
@@ -45,18 +49,14 @@
   const dub = $derived(game.dubs.find((d) => d.id === game.dub))
 </script>
 
-<ol class="steps">
-  <li class="on"><b>1</b> Pick a character</li>
-  <li><b>2</b> Record your lines</li>
-  <li><b>3</b> Watch the dub together</li>
-</ol>
+<Steps at={1} />
 
 <div class="lobby" class:solo={!net.host}>
   <section class="stack">
     <div class="panel stack">
       <h2>Players</h2>
       {#each game.players as player (player.id)}
-        <div class="row spread">
+        <div class="row spread" in:fly={rise(8)} animate:flip={{ duration: ms(250) }}>
           <span class="row">
             <span class="dot" class:on={player.connected}></span>
             {#if canMove(player.id) && manifest?.characters.length}
@@ -151,7 +151,7 @@
               </span>
               {#if cast && (net.host || cast === net.me)}
                 <span class="row">
-                  <span class="cast">{playerName(cast)}</span>
+                  <span class="cast" in:scale={{ start: 0.7, duration: ms(220) }}>{playerName(cast)}</span>
                   <button
                     class="small"
                     title="Back to the original voice"
@@ -162,7 +162,7 @@
                   >
                 </span>
               {:else if cast}
-                <span class="cast">{playerName(cast)}</span>
+                <span class="cast" in:scale={{ start: 0.7, duration: ms(220) }}>{playerName(cast)}</span>
               {:else if net.host}
                 <span class="drop muted small">Drop a player here</span>
               {:else}
@@ -252,7 +252,10 @@
   }
   .character {
     border: 1px dashed transparent;
-    transition: background 0.1s;
+    transition:
+      background 0.2s,
+      border-color 0.2s,
+      transform 0.2s var(--ease);
   }
   .character.target {
     border-color: var(--line);
@@ -262,6 +265,10 @@
   .character.target:hover {
     border-color: var(--accent);
     background: color-mix(in srgb, var(--accent) 10%, transparent);
+    transform: scale(1.01);
+  }
+  .chip:active {
+    cursor: grabbing;
   }
   .chip {
     font-size: 0.9rem;
@@ -280,6 +287,7 @@
     border-radius: 999px;
     background: var(--panel-2);
     border: 1px solid var(--line);
+    display: inline-block;
   }
   .drop {
     padding: 0.2em 0.7em;
@@ -295,33 +303,5 @@
     border-radius: 10px;
     background: color-mix(in srgb, var(--accent-2) 8%, var(--bg));
     gap: 0.5rem;
-  }
-  .steps {
-    list-style: none;
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.5rem 1.5rem;
-    justify-content: center;
-    padding: 0;
-    margin: 0 0 1.2rem;
-    color: var(--muted);
-  }
-  .steps b {
-    display: inline-grid;
-    place-items: center;
-    width: 1.5rem;
-    height: 1.5rem;
-    margin-right: 0.3rem;
-    border-radius: 50%;
-    background: var(--panel-2);
-    font-size: 0.8rem;
-  }
-  .steps .on {
-    color: var(--text);
-    font-weight: 600;
-  }
-  .steps .on b {
-    background: var(--accent);
-    color: #1b0d12;
   }
 </style>

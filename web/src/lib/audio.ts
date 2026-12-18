@@ -216,6 +216,45 @@ export function savedLatency(): number | null {
   return v === null ? null : Number(v)
 }
 
-export function saveLatency(seconds: number) {
+/** The output delay the browser reported during the sound check. */
+export function savedOutput(): number | null {
+  const v = localStorage.getItem('opendub.latencyOutput')
+  return v === null ? null : Number(v)
+}
+
+export function saveLatency(seconds: number, output: number | null = null) {
   localStorage.setItem('opendub.latency', String(seconds))
+  if (output === null) localStorage.removeItem('opendub.latencyOutput')
+  else localStorage.setItem('opendub.latencyOutput', String(output))
+}
+
+/**
+ * The output delay the browser reports while sound plays, averaged. It
+ * changes as the computer gets busier (the system adds buffering when it
+ * falls behind), so a take is moved back by the sound check's delay plus
+ * however much this has grown since.
+ */
+export class OutputMeter {
+  private sum = 0
+  private count = 0
+  sample() {
+    const v = audio().outputLatency
+    if (v > 0) {
+      this.sum += v
+      this.count++
+    }
+  }
+  get average(): number | null {
+    return this.count ? this.sum / this.count : null
+  }
+}
+
+/** How far to move a take back: the sound check's delay, corrected by how
+ *  the output delay has changed since (`output`, measured during the take). */
+export function takeDelay(output: number | null): number {
+  const saved = savedLatency()
+  if (saved === null) return guessedLatency()
+  const then = savedOutput()
+  if (then === null || output === null) return saved
+  return saved + Math.min(0.15, Math.max(-0.15, output - then))
 }

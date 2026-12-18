@@ -8,6 +8,9 @@
   import Watch from './components/Watch.svelte'
   import Editor from './components/Editor.svelte'
   import Calibrate from './components/Calibrate.svelte'
+  import Logo from './components/Logo.svelte'
+  import { fly, slide } from 'svelte/transition'
+  import { ms, rise } from './lib/motion'
 
   let editing = $state<string | null>(null)
   let calibrating = $state(false)
@@ -28,6 +31,8 @@
   })
 
   const phase = $derived(net.state?.phase)
+  /** Which screen is showing, so moving between them can be animated. */
+  const screen = $derived(!net.state || !me() ? 'connecting' : editing && net.host ? `edit:${editing}` : phase)
   const player = $derived(me())
   const calibrated = $derived(player?.latency_ms != null || savedLatency() !== null)
 
@@ -45,7 +50,7 @@
 {:else}
   <header class="row spread">
     <div class="row">
-      <span class="logo">OpenDub<b>Online</b></span>
+      <span class="logo row"><Logo /><span>OpenDub<b>Online</b></span></span>
       {#if net.clip}<span class="muted">· {net.clip.title}</span>{/if}
     </div>
     <div class="row">
@@ -60,15 +65,17 @@
   </header>
 
   {#if soundLocked}
-    <div class="notice">Click anywhere to turn on sound.</div>
+    <div class="notice" transition:slide={{ duration: ms(200) }}>🔈 Click anywhere to turn on sound.</div>
   {/if}
   {#if net.state?.notice}
-    <div class="notice bad">{net.state.notice}</div>
+    <div class="notice bad" transition:slide={{ duration: ms(200) }}>{net.state.notice}</div>
   {/if}
 
   <main class:wide={editing && net.host}>
+    {#key screen}
+    <div in:fly={rise(14, 320)}>
     {#if !net.state || !player}
-      <p class="muted">Connecting to the host…</p>
+      <p class="muted connecting"><span class="spinner"></span> Connecting to the host…</p>
     {:else if editing && net.host}
       <Editor clipId={editing} close={() => (editing = null)} />
     {:else if phase === 'lobby'}
@@ -76,13 +83,18 @@
     {:else if phase === 'recording'}
       <Record calibrate={() => (calibrating = true)} />
     {:else if phase === 'mixing'}
-      <div class="panel center">
+      <div class="panel center mixing">
+        <div class="bars" aria-hidden="true">
+          {#each Array.from({ length: 9 }, (_, i) => i) as i (i)}<span style:animation-delay="{i * 0.09}s"></span>{/each}
+        </div>
         <h2>Putting the dub together…</h2>
         <p class="muted">Mixing everyone's voices into the clip. It only takes a moment.</p>
       </div>
     {:else if phase === 'watching'}
       <Watch />
     {/if}
+    </div>
+    {/key}
   </main>
 
   {#if calibrating}
@@ -91,19 +103,48 @@
 {/if}
 
 {#if net.error}
-  <div class="toast">{net.error}</div>
+  <div class="toast" transition:fly={{ y: 24, duration: ms(260) }}>{net.error}</div>
 {/if}
 
 <style>
   header {
-    padding: 0.7rem 1.2rem;
-    border-bottom: 1px solid var(--line);
-    background: var(--panel);
+    padding: 0.6rem 1.2rem;
+    border-bottom: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+    background: color-mix(in srgb, var(--panel) 70%, transparent);
   }
   .logo {
+    gap: 0.5rem;
     font-weight: 800;
     font-size: 1.1rem;
-    letter-spacing: -0.01em;
+    letter-spacing: -0.02em;
+  }
+  .connecting {
+    text-align: center;
+    padding: 3rem 0;
+  }
+  .mixing .bars {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    gap: 5px;
+    height: 3.5rem;
+    margin-bottom: 1rem;
+  }
+  .mixing .bars span {
+    width: 6px;
+    height: 100%;
+    border-radius: 3px;
+    background: linear-gradient(var(--accent-2), var(--accent));
+    animation: level 0.9s ease-in-out infinite alternate;
+    transform-origin: center;
+  }
+  @keyframes level {
+    from {
+      transform: scaleY(0.2);
+    }
+    to {
+      transform: scaleY(1);
+    }
   }
   .logo b {
     color: var(--accent);
@@ -144,8 +185,9 @@
     color: #1b0d12;
     font-weight: 600;
     padding: 0.6rem 1rem;
-    border-radius: 8px;
+    border-radius: 10px;
     z-index: 20;
     max-width: 90vw;
+    box-shadow: 0 12px 30px -10px rgb(0 0 0 / 0.7);
   }
 </style>

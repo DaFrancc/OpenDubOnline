@@ -140,7 +140,9 @@ guide or scoring. Takes go over silence.
    delay from beep to voice is the time from sound out to microphone in, plus how the
    player times things; takes are moved back by it. Saved in the browser. The sound
    check and takes use one microphone connection, because each connection's buffer
-   differs by a few hundredths of a second.
+   differs by a few hundredths of a second. The output delay the browser reports is averaged
+   during the sound check and during each take, and a take is moved by the
+   difference too: the system adds buffering when the computer falls behind.
 4. **Record.** Each player plays their lines' scenes on their own machine and records
    over them, with a countdown into each line. Playing starts a lead-in before the
    line (3 s unless the player picks another) and runs on after it (1 s unless

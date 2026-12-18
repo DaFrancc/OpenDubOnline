@@ -10,6 +10,7 @@
   import Caption from './Caption.svelte'
   import Countdown from './Countdown.svelte'
   import Fullscreen from './Fullscreen.svelte'
+  import Steps from './Steps.svelte'
 
   const game = $derived(net.state!)
   const clip = $derived(net.clip!)
@@ -157,6 +158,8 @@
   }
 </script>
 
+<Steps at={3} />
+
 <div class="watch">
   <section class="stack">
     <div class="video" bind:this={stage}>
@@ -172,7 +175,7 @@
       {#if cue}
         <div class="cue"><Countdown n={cue.n} left={cue.left} /></div>
       {/if}
-      {#if !mix}<div class="loading">Loading the dub…</div>{/if}
+      {#if !mix}<div class="loading"><span><span class="spinner"></span> Loading the dub…</span></div>{/if}
     </div>
 
     <div class="transport">

@@ -1,19 +1,27 @@
 <script lang="ts">
+  import { Tween } from 'svelte/motion'
+  import { cubicOut } from 'svelte/easing'
   import { scoreLabel } from '../lib/format'
+  import { ms } from '../lib/motion'
 
-  /** A take's score out of 100, as a number in a ring that fills to it. */
+  /** A take's score out of 100, as a number in a ring that fills to it,
+   *  counting up when it appears or changes. */
   let { score, size = 2.4 }: { score: number; size?: number } = $props()
   const label = $derived(scoreLabel(score))
+  const shown = new Tween(0, { duration: ms(900), easing: cubicOut })
+  $effect(() => {
+    shown.target = score
+  })
 </script>
 
 <span
   class="score {label.tone}"
-  style:--fill="{score * 3.6}deg"
+  style:--fill="{shown.current * 3.6}deg"
   style:--size="{size}rem"
   title="{score} out of 100: {label.text}. How closely your timing matches the original line."
   aria-label="Score {score} out of 100"
 >
-  <span>{score}</span>
+  <span>{Math.round(shown.current)}</span>
 </span>
 
 <style>

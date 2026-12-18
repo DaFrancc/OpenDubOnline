@@ -1,6 +1,6 @@
 <script lang="ts">
   import { net } from '../lib/net.svelte'
-  import { audio, unlockAudio, Recorder, answerDelays, median, saveLatency, savedLatency } from '../lib/audio'
+  import { audio, unlockAudio, Recorder, OutputMeter, answerDelays, median, saveLatency, savedLatency } from '../lib/audio'
 
   let { close }: { close: () => void } = $props()
 
@@ -15,6 +15,7 @@
     try {
       await unlockAudio()
       const recorder = await Recorder.shared()
+      const meter = new OutputMeter()
       const ctx = audio()
       stage = 'running'
       recorder.start()
@@ -36,6 +37,7 @@
       const show = () => {
         const i = Math.floor((ctx.currentTime - t0) / GAP + 0.2)
         beat = Math.min(i, BEEPS - 1)
+        meter.sample()
         if (stage === 'running') requestAnimationFrame(show)
       }
       requestAnimationFrame(show)
@@ -56,7 +58,7 @@
         return
       }
       result = Math.max(0, m)
-      saveLatency(result)
+      saveLatency(result, meter.average)
       net.send({ type: 'set_latency', ms: Math.round(result * 1000) })
       stage = 'done'
     } catch (error) {

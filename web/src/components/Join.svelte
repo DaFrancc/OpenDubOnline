@@ -3,6 +3,7 @@
   import { unlockAudio } from '../lib/audio'
 
   import { onMount } from 'svelte'
+  import Logo from './Logo.svelte'
 
   let name = $state(net.name)
   let input: HTMLInputElement
@@ -18,6 +19,7 @@
 
 <div class="join">
   <form class="panel stack" onsubmit={join}>
+    <div class="mark"><Logo size={3.4} /></div>
     <h1>OpenDub<span>Online</span></h1>
     <p class="muted">Voice the characters in a clip with your friends, then watch it back together.</p>
     {#if !window.isSecureContext}
@@ -39,8 +41,34 @@
   form {
     width: min(24rem, 100%);
     text-align: center;
+    padding: 2rem 1.6rem 1.4rem;
+    animation: rise-in 0.5s var(--ease);
+  }
+  .mark {
+    display: grid;
+    place-items: center;
+    filter: drop-shadow(0 10px 24px color-mix(in srgb, var(--accent) 45%, transparent));
+    animation: float 4s ease-in-out infinite;
+  }
+  @keyframes float {
+    50% {
+      transform: translateY(-4px);
+    }
+  }
+  h1 {
+    font-size: 2rem;
+    letter-spacing: -0.03em;
+    margin-bottom: 0.2em;
   }
   h1 span {
-    color: var(--accent);
+    background: linear-gradient(90deg, var(--accent), var(--accent-2));
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+  input {
+    text-align: center;
+    font-size: 1.05rem;
+    padding: 0.6em;
   }
 </style>
