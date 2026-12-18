@@ -33,7 +33,7 @@
 
   $effect(() => {
     mix = null
-    loadBuffer(`/session/${clip.id}/mix.m4a?r=${game.mix_revision}`)
+    loadBuffer(`/session/${clip.id}/dubs/${game.dub}/mix.m4a?r=${game.mix_revision}`)
       .then((b) => (mix = b))
       .catch((e) => net.showError(`Could not load the dub: ${(e as Error).message}`))
   })
@@ -137,13 +137,15 @@
   })
 
   const speaking = $derived(manifest?.lines.filter((l) => now >= l.start && now <= l.end + 0.2) ?? [])
+  const dub = $derived(game.dubs.find((d) => d.id === game.dub))
   const sorted = $derived([...(manifest?.lines ?? [])].sort((a, b) => a.start - b.start))
 
   /** Each player's average score over their scored lines, best first. */
   const averages = $derived.by(() => {
     const by = new Map<string, number[]>()
     for (const take of Object.values(game.takes)) {
-      if (take.score != null) by.set(take.player, [...(by.get(take.player) ?? []), take.score])
+      const who = take.name || playerName(take.player)
+      if (take.score != null) by.set(who, [...(by.get(who) ?? []), take.score])
     }
     return [...by]
       .map(([player, scores]) => ({ player, score: Math.round(scores.reduce((a, b) => a + b, 0) / scores.length), lines: scores.length }))
@@ -183,6 +185,13 @@
       <span class="muted small time">{clock(now)} / {clock(duration)}</span>
       <Fullscreen target={stage} />
     </div>
+    {#if net.host}
+      <div class="row">
+        <button onclick={() => net.send({ type: 'back_to_lobby' })}>← Back to the lobby</button>
+        <button onclick={() => net.send({ type: 'start_recording' })} title="Go back and redo some lines of this dub">● Record more</button>
+        <span class="muted small">{dub ? `Watching ${dub.name}. It's saved: find it under Dubs in the lobby.` : ''}</span>
+      </div>
+    {/if}
     <div class="row small">
       {#if net.host}
         <button class="small" onclick={() => seek(0)}>⏮ From the start</button>
@@ -201,7 +210,7 @@
         <h2>Scores</h2>
         {#each averages as a (a.player)}
           <div class="row spread">
-            <span><b>{playerName(a.player)}</b> <span class="muted small">· average of {a.lines} {a.lines === 1 ? 'line' : 'lines'}</span></span>
+            <span><b>{a.player}</b> <span class="muted small">· average of {a.lines} {a.lines === 1 ? 'line' : 'lines'}</span></span>
             <Score score={a.score} />
           </div>
         {/each}
@@ -216,7 +225,7 @@
           <span class="row line-row">
             {#if ch}<CharacterAvatar character={ch} clipId={clip.id} size={1.5} />{/if}
             <span class="small">
-              <b>{take ? playerName(take.player) : 'Original'}</b> <span class="muted">as {ch?.name}</span><br />
+              <b>{take ? take.name || playerName(take.player) : 'Original'}</b> <span class="muted">as {ch?.name}</span><br />
               <span class="muted">{line.text}</span>
             </span>
           </span>
@@ -224,16 +233,6 @@
         </div>
       {/each}
     </div>
-    {#if net.host}
-      <div class="panel stack">
-        <button onclick={() => net.send({ type: 'start_recording' })} title="Go back and redo some lines">Record more</button>
-        <button onclick={() => net.send({ type: 'back_to_lobby' })}>Back to the lobby</button>
-        <button
-          class="danger"
-          onclick={() => confirm('Throw away every take for this clip?') && net.send({ type: 'clear_takes' })}>Start over (delete takes)</button
-        >
-      </div>
-    {/if}
   </aside>
 </div>
 

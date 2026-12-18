@@ -65,6 +65,8 @@ export interface Recording {
 
 let workletLoaded: Promise<void> | null = null
 
+let sharedRecorder: Promise<Recorder> | null = null
+
 export class Recorder {
   private node: AudioWorkletNode
   private chunks: { frame: number; samples: Float32Array }[] = []
@@ -78,7 +80,19 @@ export class Recorder {
     }
   }
 
-  static async create(): Promise<Recorder> {
+  /**
+   * The one recorder, for the sound check and for takes alike. The path from
+   * the microphone into the page has a small buffer whose length is set when
+   * it is connected, so a second connection could be a few hundredths of a
+   * second slower or faster than the one the sound check measured.
+   */
+  static shared(): Promise<Recorder> {
+    sharedRecorder ??= Recorder.create()
+    sharedRecorder.catch(() => (sharedRecorder = null))
+    return sharedRecorder
+  }
+
+  private static async create(): Promise<Recorder> {
     const ctx = audio()
     workletLoaded ??= ctx.audioWorklet.addModule('/recorder-worklet.js')
     await workletLoaded

@@ -38,6 +38,9 @@ Windows and macOS are all untried.
 - Watch the result together: everyone counts down 3, 2, 1 and starts at the same
   moment, the host plays, pauses and seeks for everyone, and each player's average
   score is shown. Subtitles, full screen, and download it as a video.
+- Every dub is saved. Start a new dub from scratch, add to an old one, or make a new
+  one that keeps some characters' takes and redoes the others; watch, rename or
+  delete old dubs. Remove a single take to give a line its original voice back.
 - Export clips to share as `.odub` files, and open shared ones (drop them on the clip
   list, like videos).
 

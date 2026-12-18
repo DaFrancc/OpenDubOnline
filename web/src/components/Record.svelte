@@ -101,7 +101,7 @@
     if (!info) return null
     let take = localTakes.get(line.id)
     if (!take || take.revision !== info.revision) {
-      const buffer = await loadBuffer(`/session/${clip.id}/takes/${line.id}.wav?r=${info.revision}`)
+      const buffer = await loadBuffer(`/session/${clip.id}/dubs/${game.dub}/takes/${line.id}.wav?r=${info.revision}`)
       take = { buffer, start: info.start, revision: info.revision }
     }
     return { buffer: take.buffer, offset: take.start }
@@ -112,7 +112,7 @@
     stop()
     try {
       await unlockAudio()
-      recorder ??= await Recorder.create()
+      recorder ??= await Recorder.shared()
     } catch (e) {
       net.showError(`The microphone did not start: ${(e as Error).message}`)
       return
@@ -311,6 +311,9 @@
             {/if}
           </div>
           <p class="text">{line.text || '(no text)'}</p>
+          {#if take && take.player !== net.me}
+            <span class="muted small">Recorded by {take.name || playerName(take.player)}{game.players.some((p) => p.id === take.player) ? '' : ', kept from an earlier dub'}</span>
+          {/if}
           {#if comparisons[line.id] && take}
             <Envelope comparison={comparisons[line.id]} color={ch?.color} />
             {#if line.id === explained}<span class="muted small legend">Grey is the original, the line is you: the closer they follow each other, the better the timing.</span>{/if}
@@ -321,7 +324,16 @@
               ▶ Hear the original
             </button>
             {#if take}
-              <button class="small" disabled={!clipAudio || !!busy} onclick={() => play('playback', line)} title="Hear your take in the clip">▶ Hear yours</button>
+              <button class="small" disabled={!clipAudio || !!busy} onclick={() => play('playback', line)} title="Hear the take in the clip">
+                ▶ Hear {take.player === net.me ? 'yours' : 'it'}
+              </button>
+              <button
+                class="small"
+                disabled={!!busy}
+                title="Take this take out: the line has the original voice again"
+                onclick={() => confirm('Remove this take? The line goes back to the original voice.') && net.send({ type: 'delete_take', line: line.id })}
+                >✕ Remove take</button
+              >
             {/if}
           </div>
         </div>
@@ -332,6 +344,7 @@
   <aside class="stack">
     <div class="panel stack">
       <h2>Everyone's progress</h2>
+      {#if game.dubs.find((d) => d.id === game.dub)}<p class="muted small">Recording into {game.dubs.find((d) => d.id === game.dub)?.name}</p>{/if}
       <div class="progress"><div style:width="{(recorded / Math.max(1, lines.length)) * 100}%"></div></div>
       <p class="muted small">{recorded} of {lines.length} lines recorded</p>
       {#each manifest?.characters ?? [] as ch (ch.id)}
@@ -340,9 +353,9 @@
         <div class="row spread">
           <span class="row">
             <CharacterAvatar character={ch} clipId={clip.id} size={1.6} />
-            <span>{ch.name} <span class="muted small">· {game.cast[ch.id] ? playerName(game.cast[ch.id]) : 'original voice'}</span></span>
+            <span>{ch.name} <span class="muted small">· {game.cast[ch.id] ? playerName(game.cast[ch.id]) : done ? 'kept takes' : 'original voice'}</span></span>
           </span>
-          <span class="small">{game.cast[ch.id] ? (done === own.length ? '✓ done' : `${done}/${own.length}`) : ''}</span>
+          <span class="small">{game.cast[ch.id] || done ? (done === own.length ? '✓ done' : `${done}/${own.length}`) : ''}</span>
         </div>
       {/each}
     </div>

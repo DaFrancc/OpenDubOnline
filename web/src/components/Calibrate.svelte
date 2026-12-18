@@ -14,7 +14,7 @@
   async function run() {
     try {
       await unlockAudio()
-      const recorder = await Recorder.create()
+      const recorder = await Recorder.shared()
       const ctx = audio()
       stage = 'running'
       recorder.start()

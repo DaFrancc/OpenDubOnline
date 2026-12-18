@@ -2,9 +2,13 @@
 
 export type TakeInfo = { 
 /**
- * Who recorded it.
+ * Who recorded it: their player id in the game where they did.
  */
 player: string, 
+/**
+ * Their name then, for takes kept from an earlier game.
+ */
+name: string, 
 /**
  * How well it matches the original line, 0 to 100, when there is one.
  */

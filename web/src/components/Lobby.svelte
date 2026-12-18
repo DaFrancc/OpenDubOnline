@@ -2,6 +2,7 @@
   import { net, clipFile, playerName } from '../lib/net.svelte'
   import Library from './Library.svelte'
   import CharacterAvatar from './CharacterAvatar.svelte'
+  import Dubs from './Dubs.svelte'
 
   let { edit, calibrate }: { edit: (id: string) => void; calibrate: () => void } = $props()
 
@@ -34,6 +35,14 @@
   function lineCount(character: string) {
     return manifest?.lines.filter((l) => l.character === character).length ?? 0
   }
+
+  /** What the chosen dub already has for a character. */
+  function recorded(character: string) {
+    const takes = (manifest?.lines ?? []).filter((l) => l.character === character).map((l) => game.takes[l.id]).filter((t) => t)
+    const names = [...new Set(takes.map((t) => t.name || playerName(t.player)))]
+    return takes.length ? `${takes.length} recorded by ${names.join(', ')}` : ''
+  }
+  const dub = $derived(game.dubs.find((d) => d.id === game.dub))
 </script>
 
 <ol class="steps">
@@ -135,7 +144,9 @@
                 <CharacterAvatar {character} clipId={clip.id} />
                 <span>
                   <b>{character.name}</b><br />
-                  <span class="muted small">{lineCount(character.id)} lines{cast ? '' : ' · original voice'}</span>
+                  <span class="muted small"
+                    >{lineCount(character.id)} lines{recorded(character.id) ? ` · ${recorded(character.id)}` : cast ? '' : ' · original voice'}</span
+                  >
                 </span>
               </span>
               {#if cast && (net.host || cast === net.me)}
@@ -178,8 +189,11 @@
         {:else if manifest}
           <p class="muted">This clip has no characters yet.{net.host ? ' Open "Edit clip" to add its lines and characters.' : ''}</p>
         {/if}
+        {#if manifest && manifest.characters.length > 0}<Dubs />{/if}
         {#if net.host}
-          <button class="primary big" disabled={!ready} onclick={() => net.send({ type: 'start_recording' })}>Start recording</button>
+          <button class="primary big" disabled={!ready} onclick={() => net.send({ type: 'start_recording' })}
+            >{dub ? `Record into ${dub.name}` : 'Start recording a new dub'}</button
+          >
           {#if !ready && clip.status.state === 'ready'}
             <p class="muted small">Add some lines in the editor first.</p>
           {:else if ready}

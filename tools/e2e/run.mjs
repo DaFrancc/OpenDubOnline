@@ -311,8 +311,61 @@ try {
   const duration = Number(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', path.join(outDir, 'dub.mp4')]))
   check(response.ok() && Math.abs(duration - 20) < 0.5, `the dub exports as a video (${duration.toFixed(1)} s)`)
 
-  // A package opens again as a new clip, voices and all.
+  // Saved dubs. Back in the lobby, the dub just made is kept.
   await hostPage.getByRole('button', { name: 'Back to the lobby' }).click()
+  const dubCard = (page, name) => page.locator('.dub', { hasText: name })
+  await dubCard(hostPage, 'Dub 1').waitFor()
+  const total = manifestLines.lines.length
+  check((await dubCard(hostPage, 'Dub 1').innerText()).includes(`${total} of ${total} lines`), 'the first dub is saved with every line')
+
+  // Redo Bob in a new dub, keeping Alice's takes.
+  await dubCard(hostPage, 'Dub 1').getByRole('button', { name: /Redo some characters/ }).click()
+  await dubCard(hostPage, 'Dub 1').getByLabel(/Keep Bob/).uncheck()
+  await dubCard(hostPage, 'Dub 1').getByRole('button', { name: 'Make the new dub' }).click()
+  await dubCard(hostPage, 'Dub 2').locator('.badge', { hasText: 'Recording into this' }).waitFor()
+  await friendPage.getByText('Recording into: Dub 2').waitFor()
+  check((await hostPage.locator('.character', { hasText: 'Alice' }).innerText()).includes('recorded by Hosty'), "the new dub keeps Alice's takes")
+  await shot(hostPage, '8-dubs-lobby')
+  await hostPage.getByRole('button', { name: 'Record into Dub 2' }).click()
+  await friendPage.getByRole('heading', { name: 'Your lines' }).waitFor()
+  await hostPage.getByRole('heading', { name: 'Your lines' }).waitFor()
+  await hostPage.waitForFunction((n) => document.querySelectorAll('.take .score').length === n, hostLines, { timeout: 5000 }).catch(() => {})
+  const friendTodo = await friendPage.locator('.take .badge', { hasText: 'To do' }).count()
+  const hostKept = await hostPage.locator('.take .score').count()
+  check(friendTodo === friendLines && hostKept === hostLines, `Bob starts over and Alice's takes are there (${friendTodo} to do, ${hostKept} kept)`)
+  // Removing a take.
+  hostPage.once('dialog', (d) => d.accept())
+  await hostPage.locator('.take').first().getByRole('button', { name: /Remove take/ }).click()
+  await hostPage.locator('.take .badge', { hasText: 'To do' }).waitFor()
+  check((await hostPage.locator('.take .score').count()) === hostLines - 1, 'a take can be removed')
+  await friendPage.locator('.take').first().getByRole('button', { name: /Record|Try again/ }).click()
+  await friendPage.locator('.rec').waitFor({ state: 'detached', timeout: 30000 })
+  await friendPage.locator('.take .score').first().waitFor({ timeout: 15000 })
+  await hostPage.getByRole('button', { name: 'Finish and watch' }).click()
+  await hostPage.getByRole('button', { name: '▶ Play', exact: true }).waitFor({ timeout: 60000 })
+  await hostPage.getByRole('button', { name: 'Back to the lobby' }).click()
+  await dubCard(hostPage, 'Dub 2').waitFor()
+  const dub1 = await dubCard(hostPage, 'Dub 1').innerText()
+  const dub2 = await dubCard(hostPage, 'Dub 2').innerText()
+  console.log(`  ${dub1.split('\n').join(' | ')}\n  ${dub2.split('\n').join(' | ')}`)
+  check(dub1.includes(`${total} of ${total} lines`) && dub2.includes(`${hostLines} of ${total} lines`), 'both dubs are kept, the first unchanged')
+
+  // A fresh start: no takes at all, and an empty dub is not kept.
+  await hostPage.getByRole('button', { name: /New dub/ }).click()
+  await hostPage.getByRole('button', { name: 'Start recording a new dub' }).click()
+  await hostPage.getByRole('heading', { name: 'Your lines' }).waitFor()
+  check((await hostPage.locator('.take .score').count()) === 0, 'a new dub starts with no takes')
+  await hostPage.getByRole('button', { name: 'Back to the lobby' }).click()
+  await dubCard(hostPage, 'Dub 2').waitFor()
+  check((await hostPage.locator('.dub', { hasText: 'Dub 3' }).count()) === 0, 'a dub with nothing recorded is not kept')
+
+  // Watching an old dub again.
+  await dubCard(hostPage, 'Dub 1').getByRole('button', { name: /Watch/ }).click()
+  await friendPage.locator('.watch').waitFor({ timeout: 60000 })
+  check((await friendPage.locator('.watch aside').innerText()).includes('Robin as Bob'), 'an old dub can be watched again')
+  await hostPage.getByRole('button', { name: 'Back to the lobby' }).click()
+
+  // A package opens again as a new clip, voices and all.
   const pkg = await hostPage.request.get(`https://localhost:${PORT}/api/clips/${clipId}/package`)
   const pkgFile = path.join(data, 'clip.odub')
   fs.writeFileSync(pkgFile, await pkg.body())

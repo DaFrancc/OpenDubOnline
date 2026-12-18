@@ -112,8 +112,10 @@ pub struct ClipSummary {
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct TakeInfo {
-    /// Who recorded it.
+    /// Who recorded it: their player id in the game where they did.
     pub player: String,
+    /// Their name then, for takes kept from an earlier game.
+    pub name: String,
     /// How well it matches the original line, 0 to 100, when there is one.
     pub score: Option<u32>,
     /// Goes up with each retake.
@@ -135,6 +137,31 @@ pub struct Playback {
     pub at: f64,
 }
 
+/// One saved dub of a clip: a set of takes, kept until deleted.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct DubSummary {
+    pub id: String,
+    pub name: String,
+    /// Milliseconds since 1970.
+    pub created: f64,
+    /// How many lines have a take.
+    pub takes: u32,
+    /// Whether it has been mixed, so it can be watched straight away.
+    pub mixed: bool,
+    /// Who voiced each character in it, in the clip's order.
+    pub voices: Vec<DubVoice>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct DubVoice {
+    pub character: String,
+    /// The players' names, joined.
+    pub names: String,
+    pub lines: u32,
+}
+
 /// Everything every browser shows. Sent whole whenever it changes.
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[ts(export)]
@@ -146,7 +173,12 @@ pub struct GameState {
     pub clip: Option<String>,
     /// Character id to player id.
     pub cast: BTreeMap<String, String>,
-    /// Line id to its take.
+    /// The dub being recorded or watched. None in the lobby means a new dub
+    /// is made when recording starts.
+    pub dub: Option<String>,
+    /// The chosen clip's saved dubs, oldest first.
+    pub dubs: Vec<DubSummary>,
+    /// Line id to its take, in the chosen dub.
     pub takes: BTreeMap<String, TakeInfo>,
     /// Goes up with each new mix; 0 before the first.
     pub mix_revision: u32,
@@ -192,9 +224,34 @@ pub enum ClientMessage {
     Separate {
         clip: String,
     },
+    /// Record into a saved dub (continue it), or with None, into a new one.
+    SelectDub {
+        dub: Option<String>,
+    },
+    /// A new dub that starts with the takes of `from` for the characters in
+    /// `keep`; the others are recorded again.
+    NewDub {
+        from: String,
+        keep: Vec<String>,
+    },
+    /// Mix a saved dub and watch it.
+    WatchDub {
+        dub: String,
+    },
+    RenameDub {
+        dub: String,
+        name: String,
+    },
+    DeleteDub {
+        dub: String,
+    },
     StartRecording,
     FinishRecording,
-    ClearTakes,
+    /// Take a line's take out of the dub, so it has the original voice again.
+    /// The host's, or the player's who recorded it or plays the character.
+    DeleteTake {
+        line: String,
+    },
     Playback {
         playing: bool,
         position: f64,

@@ -129,10 +129,18 @@ guide or scoring. Takes go over silence.
    in the editor (Find lines proposes a line for each stretch of speech), or opens a
    ready-made `.odub`.
 2. **Lobby.** Friends open the link and pick names. Each picks a character, or the host
-   casts them. Characters nobody plays keep their original voice.
+   casts them. Characters nobody plays keep their original voice. The host picks the
+   dub to record into: a new one, a saved one to add to, or a new one that starts
+   with some characters' takes from a saved one ("Redo some characters"). Each dub is
+   a folder, `session/CLIP/dubs/ID/`, with `dub.json` (name, date), `takes/` (a WAV
+   and a JSON per line, with the player's name then), `mix.m4a` and `dub.mp4`. Dubs
+   are kept until deleted; one nobody recorded in is not. A mix is reused while no
+   take or line has changed since.
 3. **Calibrate.** Each player says "ta" with eight beeps, headphones on. The median
    delay from beep to voice is the time from sound out to microphone in, plus how the
-   player times things; takes are moved back by it. Saved in the browser.
+   player times things; takes are moved back by it. Saved in the browser. The sound
+   check and takes use one microphone connection, because each connection's buffer
+   differs by a few hundredths of a second.
 4. **Record.** Each player plays their lines' scenes on their own machine and records
    over them, with a countdown into each line. Playing starts a lead-in before the
    line (3 s unless the player picks another) and runs on after it (1 s unless

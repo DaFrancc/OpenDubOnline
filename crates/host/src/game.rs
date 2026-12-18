@@ -50,15 +50,34 @@ impl Paths {
         self.clips.join(id)
     }
 
-    pub fn takes(&self, clip: &str) -> PathBuf {
-        self.session.join(clip).join("takes")
+    /// A clip's saved dubs, a folder each.
+    pub fn dubs(&self, clip: &str) -> PathBuf {
+        self.session.join(clip).join("dubs")
     }
+
+    pub fn dub(&self, clip: &str, dub: &str) -> PathBuf {
+        self.dubs(clip).join(dub)
+    }
+
+    pub fn takes(&self, clip: &str, dub: &str) -> PathBuf {
+        self.dub(clip, dub).join("takes")
+    }
+}
+
+/// What is kept about a dub, in its folder's dub.json.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DubMeta {
+    pub name: String,
+    pub created: f64,
 }
 
 /// What is kept beside each take's WAV.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TakeMeta {
     pub player: String,
+    /// The player's name when they recorded it.
+    #[serde(default)]
+    pub name: String,
     /// Clip time of the take's first sample.
     pub start: f64,
     pub length: f64,
@@ -78,8 +97,6 @@ struct Inner {
     takes: HashMap<String, TakeMeta>,
     /// The audio takes are compared with: (clip, revision, audio).
     reference: Option<(String, u32, Arc<Audio>)>,
-    /// The mix revision the last export was made from.
-    exported: u32,
 }
 
 pub struct Game {
@@ -125,6 +142,8 @@ impl Game {
             clips,
             clip: None,
             cast: BTreeMap::new(),
+            dub: None,
+            dubs: Vec::new(),
             takes: BTreeMap::new(),
             mix_revision: 0,
             playback: Playback::default(),
@@ -140,7 +159,6 @@ impl Game {
                 manifests,
                 takes: HashMap::new(),
                 reference: None,
-                exported: 0,
             }),
             state_tx,
             heavy: tokio::sync::Mutex::new(()),
@@ -164,7 +182,13 @@ impl Game {
             .map(|(line, t)| {
                 (
                     line.clone(),
-                    TakeInfo { player: t.player.clone(), score: t.score, revision: t.revision, start: t.start },
+                    TakeInfo {
+                        player: t.player.clone(),
+                        name: t.name.clone(),
+                        score: t.score,
+                        revision: t.revision,
+                        start: t.start,
+                    },
                 )
             })
             .collect();
@@ -250,8 +274,34 @@ impl Game {
                 host_only("separate voices")?;
                 self.start_separation(clip)
             }
+            SelectDub { dub } => {
+                host_only("choose the dub")?;
+                self.select_dub(dub)
+            }
+            NewDub { from, keep } => {
+                host_only("make dubs")?;
+                self.new_dub(&from, &keep)
+            }
+            WatchDub { dub } => {
+                host_only("choose the dub")?;
+                self.select_dub(Some(dub))?;
+                self.start_mix()
+            }
+            RenameDub { dub, name } => {
+                host_only("rename dubs")?;
+                self.rename_dub(&dub, &name)
+            }
+            DeleteDub { dub } => {
+                host_only("delete dubs")?;
+                self.delete_dub(&dub)
+            }
+            DeleteTake { line } => self.delete_take(player, host, &line),
             StartRecording => {
                 host_only("start recording")?;
+                let fresh = self.read(|g| g.state.clip.is_some() && g.state.dub.is_none());
+                if fresh {
+                    self.make_dub(None, &[])?;
+                }
                 self.update(|g| {
                     let Some(clip) = &g.state.clip else { return Err("choose a clip first".to_string()) };
                     if g.manifests.get(clip).is_none_or(|m| m.lines.is_empty()) {
@@ -268,21 +318,6 @@ impl Game {
             FinishRecording => {
                 host_only("finish recording")?;
                 self.start_mix()
-            }
-            ClearTakes => {
-                host_only("clear the takes")?;
-                let clip = self.read(|g| g.state.clip.clone());
-                if let Some(clip) = clip {
-                    let _ = std::fs::remove_dir_all(self.paths.session.join(&clip));
-                }
-                self.update(|g| {
-                    g.takes.clear();
-                    g.state.mix_revision = 0;
-                    if g.state.phase == Phase::Watching {
-                        g.state.phase = Phase::Recording;
-                    }
-                });
-                Ok(())
             }
             Playback { playing, position } => {
                 host_only("control playback")?;
@@ -305,6 +340,13 @@ impl Game {
                     g.state.phase = Phase::Lobby;
                     g.state.playback.playing = false;
                 });
+                // A dub nobody recorded anything in is not kept.
+                let empty = self.read(|g| g.state.dub.is_some() && g.takes.is_empty());
+                if empty {
+                    self.drop_if_empty();
+                    self.update(|g| g.state.dub = None);
+                    self.refresh_dubs();
+                }
                 Ok(())
             }
             RemovePlayer { player: who } => {
@@ -356,29 +398,248 @@ impl Game {
     }
 
     fn select_clip(&self, clip: Option<String>) -> Reply {
-        let takes = match &clip {
-            Some(id) => {
-                if !self.read(|g| g.manifests.contains_key(id)) {
-                    return Err("there is no such clip".into());
-                }
-                load_takes(&self.paths.takes(id))
+        if let Some(id) = &clip {
+            if !self.read(|g| g.manifests.contains_key(id)) {
+                return Err("there is no such clip".into());
             }
-            None => HashMap::new(),
-        };
-        let mix_exists = clip.as_ref().is_some_and(|id| self.paths.session.join(id).join("mix.m4a").exists());
+            self.migrate_takes(id);
+        }
+        if self.read(|g| g.state.phase != Phase::Lobby) {
+            return Err("change clips from the lobby".to_string());
+        }
+        self.drop_if_empty();
         self.update(|g| {
-            if g.state.phase != Phase::Lobby {
-                return Err("change clips from the lobby".to_string());
-            }
             if g.state.clip != clip {
                 g.state.cast.clear();
             }
             g.state.clip = clip;
+            g.state.dub = None;
+            g.takes.clear();
+        });
+        self.refresh_dubs();
+        Ok(())
+    }
+
+    // Dubs.
+
+    /// Takes from before dubs were kept apart become the clip's first dub.
+    fn migrate_takes(&self, clip: &str) {
+        let session = self.paths.session.join(clip);
+        let old = session.join("takes");
+        if !old.is_dir() {
+            return;
+        }
+        let id = new_id();
+        let dir = self.paths.dub(clip, &id);
+        let created = std::fs::metadata(&old)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map_or_else(now_ms, |d| d.as_secs_f64() * 1000.0);
+        let moved = std::fs::create_dir_all(&dir).and_then(|_| std::fs::rename(&old, dir.join("takes")));
+        if let Err(e) = moved {
+            tracing::warn!("could not move old takes into a dub: {e}");
+            return;
+        }
+        for file in ["mix.m4a", "dub.mp4"] {
+            let _ = std::fs::rename(session.join(file), dir.join(file));
+        }
+        let _ = write_dub_meta(&dir, &DubMeta { name: "Dub 1".into(), created });
+    }
+
+    /// The chosen clip's dubs, read from disk, into the state.
+    fn refresh_dubs(&self) {
+        let Some((clip, manifest)) = self.current_clip() else {
+            self.update(|g| g.state.dubs.clear());
+            return;
+        };
+        let mut dubs = Vec::new();
+        for entry in std::fs::read_dir(self.paths.dubs(&clip)).into_iter().flatten().flatten() {
+            let dir = entry.path();
+            let Some(id) = dir.file_name().map(|n| n.to_string_lossy().into_owned()) else { continue };
+            let Some(meta) = read_dub_meta(&dir) else { continue };
+            let takes = load_takes(&dir.join("takes"));
+            let voices = manifest
+                .characters
+                .iter()
+                .filter_map(|c| {
+                    let mut names: Vec<String> = Vec::new();
+                    let mut lines = 0;
+                    for line in manifest.lines.iter().filter(|l| l.character == c.id) {
+                        if let Some(t) = takes.get(&line.id) {
+                            lines += 1;
+                            let name = if t.name.is_empty() { "Someone".to_string() } else { t.name.clone() };
+                            if !names.contains(&name) {
+                                names.push(name);
+                            }
+                        }
+                    }
+                    (lines > 0).then(|| DubVoice { character: c.id.clone(), names: names.join(", "), lines })
+                })
+                .collect();
+            dubs.push(DubSummary {
+                id,
+                name: meta.name,
+                created: meta.created,
+                takes: takes.keys().filter(|l| manifest.lines.iter().any(|m| &&m.id == l)).count() as u32,
+                mixed: dir.join("mix.m4a").exists(),
+                voices,
+            });
+        }
+        dubs.sort_by(|a, b| a.created.total_cmp(&b.created));
+        self.update(|g| {
+            if g.state.clip.as_deref() == Some(clip.as_str()) {
+                g.state.dubs = dubs;
+            }
+        });
+    }
+
+    /// Leaving a dub nobody recorded anything in: it is not worth keeping.
+    fn drop_if_empty(&self) {
+        let Some((clip, dub)) = self.read(|g| g.state.clip.clone().zip(g.state.dub.clone())) else { return };
+        if load_takes(&self.paths.takes(&clip, &dub)).is_empty() {
+            let _ = std::fs::remove_dir_all(self.paths.dub(&clip, &dub));
+        }
+    }
+
+    fn select_dub(&self, dub: Option<String>) -> Reply {
+        let Some(clip) = self.read(|g| g.state.clip.clone()) else { return Err("choose a clip first".into()) };
+        if self.read(|g| g.state.phase != Phase::Lobby && g.state.phase != Phase::Watching) {
+            return Err("change dubs from the lobby".into());
+        }
+        if let Some(id) = &dub
+            && read_dub_meta(&self.paths.dub(&clip, id)).is_none()
+        {
+            return Err("there is no such dub".into());
+        }
+        if self.read(|g| g.state.dub == dub) {
+            return Ok(());
+        }
+        self.drop_if_empty();
+        let takes = dub.as_ref().map(|id| load_takes(&self.paths.takes(&clip, id))).unwrap_or_default();
+        self.update(|g| {
+            g.state.dub = dub;
             g.takes = takes;
-            g.state.mix_revision = if mix_exists { g.state.mix_revision.max(1) } else { 0 };
-            g.exported = 0;
+            g.state.phase = Phase::Lobby;
+            g.state.playback.playing = false;
+        });
+        self.refresh_dubs();
+        Ok(())
+    }
+
+    /// Makes a dub, with `from`'s takes for the characters in `keep`, and
+    /// chooses it.
+    fn make_dub(&self, from: Option<&str>, keep: &[String]) -> Reply {
+        let (clip, manifest) = self.current_clip().ok_or("choose a clip first")?;
+        let id = new_id();
+        let dir = self.paths.dub(&clip, &id);
+        let takes = dir.join("takes");
+        let made = (|| -> Result<()> {
+            std::fs::create_dir_all(&takes)?;
+            let names: Vec<String> = self.read(|g| g.state.dubs.iter().map(|d| d.name.clone()).collect());
+            let name = (1..).map(|n| format!("Dub {n}")).find(|n| !names.contains(n)).expect("a free name");
+            write_dub_meta(&dir, &DubMeta { name, created: now_ms() })?;
+            if let Some(from) = from {
+                let source = self.paths.takes(&clip, from);
+                for line in manifest.lines.iter().filter(|l| keep.contains(&l.character)) {
+                    for ext in ["wav", "json"] {
+                        let file = source.join(format!("{}.{ext}", line.id));
+                        if file.exists() {
+                            std::fs::copy(&file, takes.join(format!("{}.{ext}", line.id)))?;
+                        }
+                    }
+                }
+            }
             Ok(())
-        })
+        })();
+        if let Err(e) = made {
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err(format!("could not make the dub: {e:#}"));
+        }
+        self.drop_if_empty();
+        let loaded = load_takes(&takes);
+        self.update(|g| {
+            g.state.dub = Some(id);
+            g.takes = loaded;
+        });
+        self.refresh_dubs();
+        Ok(())
+    }
+
+    fn new_dub(&self, from: &str, keep: &[String]) -> Reply {
+        let clip = self.read(|g| g.state.clip.clone()).ok_or("choose a clip first")?;
+        if self.read(|g| g.state.phase != Phase::Lobby) {
+            return Err("make dubs from the lobby".into());
+        }
+        if read_dub_meta(&self.paths.dub(&clip, from)).is_none() {
+            return Err("there is no such dub".into());
+        }
+        self.make_dub(Some(from), keep)
+    }
+
+    fn rename_dub(&self, dub: &str, name: &str) -> Reply {
+        let clip = self.read(|g| g.state.clip.clone()).ok_or("choose a clip first")?;
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > 60 {
+            return Err("give the dub a name of up to 60 letters".into());
+        }
+        let dir = self.paths.dub(&clip, dub);
+        let mut meta = read_dub_meta(&dir).ok_or("there is no such dub")?;
+        meta.name = name.to_string();
+        write_dub_meta(&dir, &meta).map_err(|e| e.to_string())?;
+        self.refresh_dubs();
+        Ok(())
+    }
+
+    fn delete_dub(&self, dub: &str) -> Reply {
+        let clip = self.read(|g| g.state.clip.clone()).ok_or("choose a clip first")?;
+        let current = self.read(|g| g.state.dub.as_deref() == Some(dub));
+        if current && self.read(|g| g.state.phase != Phase::Lobby) {
+            return Err("go back to the lobby to delete this dub".into());
+        }
+        let dir = self.paths.dub(&clip, dub);
+        if !dir.is_dir() {
+            return Err("there is no such dub".into());
+        }
+        std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
+        if current {
+            self.update(|g| {
+                g.state.dub = None;
+                g.takes.clear();
+            });
+        }
+        self.refresh_dubs();
+        Ok(())
+    }
+
+    fn delete_take(&self, player: &str, host: bool, line_id: &str) -> Reply {
+        let (clip, manifest) = self.current_clip().ok_or("no clip is chosen")?;
+        let (dub, phase, take, caster) = self.read(|g| {
+            let line = manifest.lines.iter().find(|l| l.id == line_id);
+            (
+                g.state.dub.clone(),
+                g.state.phase,
+                g.takes.get(line_id).cloned(),
+                line.and_then(|l| g.state.cast.get(&l.character).cloned()),
+            )
+        });
+        let dub = dub.ok_or("no dub is chosen")?;
+        if phase != Phase::Recording {
+            return Err("takes are removed while recording".into());
+        }
+        let take = take.ok_or("that line has no take")?;
+        if !host && take.player != player && caster.as_deref() != Some(player) {
+            return Err("that take is not yours".into());
+        }
+        let dir = self.paths.takes(&clip, &dub);
+        for ext in ["wav", "json"] {
+            let _ = std::fs::remove_file(dir.join(format!("{line_id}.{ext}")));
+        }
+        self.update(|g| {
+            g.takes.remove(line_id);
+        });
+        self.refresh_dubs();
+        Ok(())
     }
 
     fn save_manifest(&self, clip: &str, mut manifest: Manifest) -> Reply {
@@ -416,6 +677,8 @@ impl Game {
             g.state.clips.retain(|c| c.id != clip);
             if g.state.clip.as_deref() == Some(clip) {
                 g.state.clip = None;
+                g.state.dub = None;
+                g.state.dubs.clear();
                 g.state.cast.clear();
                 g.takes.clear();
             }
@@ -633,10 +896,14 @@ impl Game {
     /// sample. Returns the score.
     pub fn add_take(&self, player: &str, host: bool, line_id: &str, start: f64, wav: &[u8]) -> Result<Option<u32>> {
         let (clip, manifest) = self.current_clip().ok_or_else(|| anyhow!("no clip is chosen"))?;
-        let (phase, caster) = self.read(|g| (g.state.phase, g.state.cast.clone()));
+        let (phase, caster, dub, name) = self.read(|g| {
+            let name = g.state.players.iter().find(|p| p.id == player).map(|p| p.name.clone());
+            (g.state.phase, g.state.cast.clone(), g.state.dub.clone(), name)
+        });
         if phase != Phase::Recording {
             bail!("recording has not started");
         }
+        let dub = dub.ok_or_else(|| anyhow!("no dub is chosen"))?;
         let line = manifest.lines.iter().find(|l| l.id == line_id).ok_or_else(|| anyhow!("there is no such line"))?;
         if !host && caster.get(&line.character).map(String::as_str) != Some(player) {
             bail!("that line is not yours");
@@ -645,7 +912,7 @@ impl Game {
             bail!("the take has no start time");
         }
 
-        let dir = self.paths.takes(&clip);
+        let dir = self.paths.takes(&clip, &dub);
         std::fs::create_dir_all(&dir)?;
         let part = dir.join(format!("{line_id}.part"));
         std::fs::write(&part, wav)?;
@@ -671,14 +938,23 @@ impl Game {
         });
 
         let revision = self.read(|g| g.takes.get(line_id).map_or(0, |t| t.revision)) + 1;
-        let meta = TakeMeta { player: player.to_string(), start, length, gain, score, revision };
+        let meta = TakeMeta {
+            player: player.to_string(),
+            name: name.unwrap_or_default(),
+            start,
+            length,
+            gain,
+            score,
+            revision,
+        };
         std::fs::rename(&part, dir.join(format!("{line_id}.wav")))?;
         std::fs::write(dir.join(format!("{line_id}.json")), serde_json::to_vec(&meta)?)?;
         self.update(|g| {
-            if g.state.clip.as_deref() == Some(clip.as_str()) {
+            if g.state.clip.as_deref() == Some(clip.as_str()) && g.state.dub.as_deref() == Some(dub.as_str()) {
                 g.takes.insert(line_id.to_string(), meta);
             }
         });
+        self.refresh_dubs();
         Ok(score)
     }
 
@@ -687,10 +963,10 @@ impl Game {
         let line = manifest.lines.iter().find(|l| l.id == line_id).ok_or_else(|| anyhow!("there is no such line"))?;
         let (a, b) = score::compare_window(line.start, line.end);
         let reference = self.reference(&clip)?.map(|r| r.envelope(a, b - a)).unwrap_or_default();
-        let meta = self.read(|g| g.takes.get(line_id).cloned());
-        let (take, score) = match meta {
-            Some(meta) => {
-                let audio = Audio::read(&self.paths.takes(&clip).join(format!("{line_id}.wav")))?;
+        let (meta, dub) = self.read(|g| (g.takes.get(line_id).cloned(), g.state.dub.clone()));
+        let (take, score) = match meta.zip(dub) {
+            Some((meta, dub)) => {
+                let audio = Audio::read(&self.paths.takes(&clip, &dub).join(format!("{line_id}.wav")))?;
                 (audio.envelope(a - meta.start, b - a), meta.score)
             }
             None => (Vec::new(), None),
@@ -1154,8 +1430,11 @@ impl Game {
 
     fn start_mix(self: &Arc<Self>) -> Reply {
         self.update(|g| {
-            if g.state.phase != Phase::Recording && g.state.phase != Phase::Watching {
-                return Err("start recording first".to_string());
+            if g.state.dub.is_none() {
+                return Err("choose a dub first".to_string());
+            }
+            if g.state.phase == Phase::Mixing {
+                return Err("already mixing".to_string());
             }
             g.state.phase = Phase::Mixing;
             g.state.notice = None;
@@ -1168,6 +1447,11 @@ impl Game {
                     g.state.phase = Phase::Watching;
                     g.state.mix_revision += 1;
                     g.state.playback = Playback { playing: false, position: 0.0, at: now_ms() };
+                    // The dub list shows it can be watched now.
+                    let dub = g.state.dub.clone();
+                    if let Some(d) = g.state.dubs.iter_mut().find(|d| Some(&d.id) == dub.as_ref()) {
+                        d.mixed = true;
+                    }
                 }),
                 Err(e) => {
                     tracing::warn!("mixing failed: {e:#}");
@@ -1183,8 +1467,22 @@ impl Game {
 
     async fn mix(&self) -> Result<()> {
         let (clip, manifest) = self.current_clip().ok_or_else(|| anyhow!("no clip is chosen"))?;
-        let metas = self.read(|g| g.takes.clone());
-        let dir = self.paths.takes(&clip);
+        let (metas, dub) = self.read(|g| (g.takes.clone(), g.state.dub.clone()));
+        let dub = dub.ok_or_else(|| anyhow!("no dub is chosen"))?;
+        let session = self.paths.dub(&clip, &dub);
+        let dir = self.paths.takes(&clip, &dub);
+        // Nothing changed since the last mix: watch it as it is.
+        let mixed = modified(&session.join("mix.m4a"));
+        let newest = std::fs::read_dir(&dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| modified(&e.path()))
+            .chain(modified(&self.paths.clip(&clip).join("manifest.json")))
+            .max();
+        if mixed.is_some() && (newest.is_none() || mixed >= newest) && dir.is_dir() {
+            return Ok(());
+        }
         let takes: Vec<media::MixTake> = manifest
             .lines
             .iter()
@@ -1199,7 +1497,6 @@ impl Game {
                 })
             })
             .collect();
-        let session = self.paths.session.join(&clip);
         std::fs::create_dir_all(&session)?;
         let part = session.join("mix.part.m4a");
         media::mix(&self.paths.clip(&clip), &manifest, &takes, &part).await?;
@@ -1212,21 +1509,24 @@ impl Game {
     pub async fn export(&self) -> Result<(PathBuf, String)> {
         let _turn = self.exporting.lock().await;
         let (clip, manifest) = self.current_clip().ok_or_else(|| anyhow!("no clip is chosen"))?;
-        let (mix_revision, exported) = self.read(|g| (g.state.mix_revision, g.exported));
-        if mix_revision == 0 {
+        let dub = self.read(|g| g.state.dub.clone()).ok_or_else(|| anyhow!("no dub is chosen"))?;
+        let session = self.paths.dub(&clip, &dub);
+        let mix = session.join("mix.m4a");
+        if !mix.exists() {
             bail!("there is no mix yet");
         }
-        let session = self.paths.session.join(&clip);
         let out = session.join("dub.mp4");
-        if exported != mix_revision || !out.exists() {
+        if modified(&out) < modified(&mix) {
             let part = session.join("dub.part.mp4");
-            media::export(&self.paths.clip(&clip), &session.join("mix.m4a"), &manifest, &part).await?;
+            media::export(&self.paths.clip(&clip), &mix, &manifest, &part).await?;
             std::fs::rename(&part, &out)?;
-            self.update(|g| g.exported = mix_revision);
         }
-        let name: String =
-            manifest.title.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { '_' }).collect();
-        Ok((out, format!("{} (dub).mp4", name.trim())))
+        let dub_name = read_dub_meta(&session).map_or_else(|| "dub".to_string(), |m| m.name);
+        let name: String = format!("{} ({dub_name})", manifest.title)
+            .chars()
+            .map(|c| if c.is_alphanumeric() || " -()".contains(c) { c } else { '_' })
+            .collect();
+        Ok((out, format!("{}.mp4", name.trim())))
     }
 }
 
@@ -1333,6 +1633,19 @@ fn set_summary(g: &mut Inner, clip: &str, m: &Manifest, status: Option<ClipStatu
         *c = summary(clip, m, status, c.revision.max(1));
     }
     g.state.clips.sort_by_key(|c| c.title.to_lowercase());
+}
+
+fn modified(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+fn read_dub_meta(dir: &Path) -> Option<DubMeta> {
+    serde_json::from_slice(&std::fs::read(dir.join("dub.json")).ok()?).ok()
+}
+
+fn write_dub_meta(dir: &Path, meta: &DubMeta) -> Result<()> {
+    std::fs::write(dir.join("dub.json"), serde_json::to_vec_pretty(meta)?)?;
+    Ok(())
 }
 
 fn load_takes(dir: &Path) -> HashMap<String, TakeMeta> {
