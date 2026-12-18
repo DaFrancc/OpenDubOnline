@@ -35,8 +35,8 @@ Windows and macOS are all untried.
   the line's lead-in, the line and its run-out (each player sets how long those are);
   choose to hear everything, all but your character, or nothing while recording. Hear
   takes back, retake, and get a score out of 100 for each.
-- Watch the result together: everyone counts down 3, 2, 1 and starts at the same
-  moment, the host plays, pauses and seeks for everyone, and each player's average
+- Watch the result together: it starts at the same moment on every screen, the
+  host plays, pauses and seeks for everyone, and each player's average
   score is shown. Subtitles, full screen, and download it as a video.
 - Every dub is saved. Start a new dub from scratch, add to an old one, or make a new
   one that keeps some characters' takes and redoes the others; watch, rename or

@@ -279,13 +279,11 @@ try {
   const seekWidths = (p) => p.locator('.scrub').evaluate((e) => e.getBoundingClientRect().width)
   const widths = await Promise.all([hostPage, friendPage].map(seekWidths))
   await playButton.click()
-  // Everyone counts down, then starts together.
-  await friendPage.locator('.cue .dial').waitFor({ timeout: 3000 })
-  await friendPage.waitForTimeout(300)
-  await shot(friendPage, '6-countdown-friend')
-  const before = await friendPage.locator('.watch video').evaluate((v) => v.currentTime)
-  check(before < 0.05, `nothing plays during the countdown (friend at ${before.toFixed(2)}s)`)
-  await friendPage.locator('.cue').waitFor({ state: 'detached', timeout: 5000 })
+  // Everyone starts together straight away, with no countdown.
+  await friendPage.waitForTimeout(1200)
+  check((await friendPage.locator('.watch .dial').count()) === 0, 'watching starts with no countdown')
+  const started = await friendPage.locator('.watch video').evaluate((v) => v.currentTime)
+  check(started > 0.3 && started < 1.2, `the friend's video starts within a moment (${started.toFixed(2)}s in after 1.2 s)`)
   const steps = []
   let last = await friendPage.locator('.watch video').evaluate((v) => v.currentTime)
   for (let i = 0; i < 20; i++) {

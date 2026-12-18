@@ -125,8 +125,8 @@ pub struct TakeInfo {
 }
 
 /// Where the shared playback is. While playing, the position at server time
-/// `t` is `position + (t - at) / 1000`. `at` can be in the future: then
-/// everyone counts down and starts together at `at`.
+/// `t` is `position + (t - at) / 1000`. `at` can be a moment in the future:
+/// then every browser starts at that moment.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct Playback {

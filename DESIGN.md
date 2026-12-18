@@ -156,9 +156,9 @@ guide or scoring. Takes go over silence.
    being early or late), and levels the take to the original's loudness.
 6. **Watch.** The host program mixes: the background, the original voices except under
    recorded lines, and each take, kept from 0.35 s before its line to 0.8 s after with
-   short fades. Everyone watches together; the host plays, pauses and seeks. Starting
-   from a pause sets the shared start time 3 s ahead, so every browser counts down
-   and schedules its sound for that moment; a jump while playing gives 0.4 s notice.
+   short fades. Everyone watches together; the host plays, pauses and seeks. Playing or
+   jumping sets the shared start time half a second ahead, so every browser
+   schedules its sound for that same moment.
 7. **Export.** The dub as a video with the lines as a subtitle track.
 
 Players never hear each other while recording. Over the internet that delay would

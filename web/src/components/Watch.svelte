@@ -8,7 +8,6 @@
   import Score from './Score.svelte'
   import Scrub from './Scrub.svelte'
   import Caption from './Caption.svelte'
-  import Countdown from './Countdown.svelte'
   import Fullscreen from './Fullscreen.svelte'
   import Steps from './Steps.svelte'
 
@@ -20,10 +19,8 @@
 
   let video = $state<HTMLVideoElement>()
   let stage = $state<HTMLDivElement>()
-  /** Server time, updated every frame, for the countdown. */
-  let serverNow = $state(net.serverNow())
-  /** The start time of the countdown on screen, if any. */
-  let countingTo = $state(0)
+  /** Server time, updated every frame. */
+  let serverNow = net.serverNow()
   let mix = $state<AudioBuffer | null>(null)
   let segment: Segment | null = null
   let now = $state(0)
@@ -56,7 +53,7 @@
       now = playback.position
       return
     }
-    // A start everyone counts down to: schedule the sound to be heard right then.
+    // A start a moment away: schedule the sound to be heard right then.
     const wait = (playback.at - net.serverNow()) / 1000 - outputLatency()
     if (wait > LEAD) {
       now = playback.position
@@ -92,7 +89,6 @@
   let slips = 0
   function tick(time: number) {
     serverNow = net.serverNow()
-    if (playback.playing && playback.at - serverNow > 1000) countingTo = playback.at
     if (segment) {
       now = segment.clipTime()
       if (time - lastCheck > 2000 && serverNow > playback.at + 500) {
@@ -129,14 +125,6 @@
     net.send({ type: 'playback', playing: playback.playing, position })
   }
 
-  /** The countdown before everyone starts watching together. */
-  const cue = $derived.by(() => {
-    const left = (playback.at - serverNow) / 1000
-    if (!playback.playing || left <= 0 || countingTo !== playback.at) return null
-    const n = Math.ceil(left)
-    return { n, left: left - (n - 1) }
-  })
-
   const speaking = $derived(manifest?.lines.filter((l) => now >= l.start && now <= l.end + 0.2) ?? [])
   const dub = $derived(game.dubs.find((d) => d.id === game.dub))
   const sorted = $derived([...(manifest?.lines ?? [])].sort((a, b) => a.start - b.start))
@@ -171,9 +159,6 @@
             <Caption character={character(line.character)} text={line.text} clipId={clip.id} />
           {/each}
         </div>
-      {/if}
-      {#if cue}
-        <div class="cue"><Countdown n={cue.n} left={cue.left} /></div>
       {/if}
       {#if !mix}<div class="loading"><span><span class="spinner"></span> Loading the dub…</span></div>{/if}
     </div>
