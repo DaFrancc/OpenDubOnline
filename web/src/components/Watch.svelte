@@ -3,8 +3,13 @@
   import { net, clipFile, playerName } from '../lib/net.svelte'
   import { loadBuffer, outputLatency, unlockAudio } from '../lib/audio'
   import { playSegment, volume, type Segment } from '../lib/player'
-  import { clock, scoreLabel } from '../lib/format'
+  import { clock } from '../lib/format'
   import CharacterAvatar from './CharacterAvatar.svelte'
+  import Score from './Score.svelte'
+  import Scrub from './Scrub.svelte'
+  import Caption from './Caption.svelte'
+  import Countdown from './Countdown.svelte'
+  import Fullscreen from './Fullscreen.svelte'
 
   const game = $derived(net.state!)
   const clip = $derived(net.clip!)
@@ -13,12 +18,16 @@
   const duration = $derived(manifest?.duration ?? clip.duration)
 
   let video = $state<HTMLVideoElement>()
+  let stage = $state<HTMLDivElement>()
+  /** Server time, updated every frame, for the countdown. */
+  let serverNow = $state(net.serverNow())
+  /** The start time of the countdown on screen, if any. */
+  let countingTo = $state(0)
   let mix = $state<AudioBuffer | null>(null)
   let segment: Segment | null = null
   let now = $state(0)
   let subtitles = $state(true)
   let level = $state(volume.value)
-  let seeking = $state<number | null>(null)
   let frame = 0
   const LEAD = 0.25
 
@@ -29,10 +38,11 @@
       .catch((e) => net.showError(`Could not load the dub: ${(e as Error).message}`))
   })
 
-  /** Where the shared playback is at host time `t`. */
+  /** Where the shared playback is at host time `t`. Before a start that
+   *  everyone is counting down to, it is still at the start. */
   function positionAt(t: number): number {
     const p = playback
-    return p.playing ? p.position + (t - p.at) / 1000 : p.position
+    return p.playing && t > p.at ? p.position + (t - p.at) / 1000 : p.position
   }
 
   function start() {
@@ -43,6 +53,13 @@
       video.pause()
       video.currentTime = playback.position
       now = playback.position
+      return
+    }
+    // A start everyone counts down to: schedule the sound to be heard right then.
+    const wait = (playback.at - net.serverNow()) / 1000 - outputLatency()
+    if (wait > LEAD) {
+      now = playback.position
+      segment = playSegment([{ buffer: mix }], playback.position, duration, video, wait)
       return
     }
     // Start the sound so that, once it is heard, it is where the host's clock says.
@@ -64,15 +81,27 @@
     start()
   })
 
-  // Show the time, and correct drift from the host's clock.
+  // Show the time. Once started, the sound plays straight through on this
+  // device's audio clock, which keeps time with the host's to within
+  // milliseconds over a clip, so it is never nudged: small corrections would
+  // be heard as jumps. Only a big slip (the tab or phone slept) is caught up,
+  // and only when two checks in a row agree.
+  const SLIPPED = 0.5
   let lastCheck = 0
+  let slips = 0
   function tick(time: number) {
+    serverNow = net.serverNow()
+    if (playback.playing && playback.at - serverNow > 1000) countingTo = playback.at
     if (segment) {
       now = segment.clipTime()
-      if (time - lastCheck > 2000) {
+      if (time - lastCheck > 2000 && serverNow > playback.at + 500) {
         lastCheck = time
-        const expected = positionAt(net.serverNow())
-        if (Math.abs(expected - now) > 0.08 && expected < duration) start()
+        const expected = positionAt(serverNow)
+        slips = Math.abs(expected - now) > SLIPPED && expected < duration ? slips + 1 : 0
+        if (slips >= 2) {
+          slips = 0
+          start()
+        }
       }
     }
     frame = requestAnimationFrame(tick)
@@ -96,12 +125,30 @@
   }
 
   function seek(position: number) {
-    seeking = null
     net.send({ type: 'playback', playing: playback.playing, position })
   }
 
+  /** The countdown before everyone starts watching together. */
+  const cue = $derived.by(() => {
+    const left = (playback.at - serverNow) / 1000
+    if (!playback.playing || left <= 0 || countingTo !== playback.at) return null
+    const n = Math.ceil(left)
+    return { n, left: left - (n - 1) }
+  })
+
   const speaking = $derived(manifest?.lines.filter((l) => now >= l.start && now <= l.end + 0.2) ?? [])
   const sorted = $derived([...(manifest?.lines ?? [])].sort((a, b) => a.start - b.start))
+
+  /** Each player's average score over their scored lines, best first. */
+  const averages = $derived.by(() => {
+    const by = new Map<string, number[]>()
+    for (const take of Object.values(game.takes)) {
+      if (take.score != null) by.set(take.player, [...(by.get(take.player) ?? []), take.score])
+    }
+    return [...by]
+      .map(([player, scores]) => ({ player, score: Math.round(scores.reduce((a, b) => a + b, 0) / scores.length), lines: scores.length }))
+      .sort((a, b) => b.score - a.score)
+  })
 
   function character(id: string) {
     return manifest?.characters.find((c) => c.id === id)
@@ -110,44 +157,38 @@
 
 <div class="watch">
   <section class="stack">
-    <div class="video">
+    <div class="video" bind:this={stage}>
       <!-- svelte-ignore a11y_media_has_caption -->
       <video bind:this={video} src={clipFile(clip.id, 'video.mp4', clip.revision)} preload="auto" playsinline muted></video>
       {#if subtitles && speaking.length}
-        <div class="subs">
+        <div class="captions">
           {#each speaking as line (line.id)}
-            {@const ch = character(line.character)}
-            <div class="sub" style:--color={ch?.color}>
-              {#if ch}<CharacterAvatar character={ch} clipId={clip.id} size={1.6} />{/if}
-              <span><b>{ch?.name}</b> {line.text}</span>
-            </div>
+            <Caption character={character(line.character)} text={line.text} clipId={clip.id} />
           {/each}
         </div>
+      {/if}
+      {#if cue}
+        <div class="cue"><Countdown n={cue.n} left={cue.left} /></div>
       {/if}
       {#if !mix}<div class="loading">Loading the dub…</div>{/if}
     </div>
 
-    <div class="row">
+    <div class="transport">
       {#if net.host}
-        <button class="primary" disabled={!mix} onclick={togglePlay}>{playback.playing ? 'Pause' : 'Play'}</button>
-        <button onclick={() => seek(0)}>Restart</button>
+        <button class="primary play" disabled={!mix} onclick={togglePlay}>{playback.playing ? '❚❚ Pause' : '▶ Play'}</button>
       {:else}
-        <span class="badge">{playback.playing ? '▶ Playing' : 'Paused'} · the host controls playback</span>
+        <span class="badge state" title="The host starts and stops the video for everyone">{playback.playing ? '▶ Playing' : '❚❚ Paused'}</span>
       {/if}
-      <input
-        class="seek"
-        type="range"
-        min="0"
-        max={duration}
-        step="0.05"
-        value={seeking ?? now}
-        disabled={!net.host}
-        oninput={(e) => (seeking = Number((e.currentTarget as HTMLInputElement).value))}
-        onchange={(e) => seek(Number((e.currentTarget as HTMLInputElement).value))}
-      />
-      <span class="muted small">{clock(seeking ?? now)} / {clock(duration)}</span>
+      <Scrub {duration} {now} lines={sorted} characters={manifest?.characters ?? []} onseek={net.host ? seek : undefined} />
+      <span class="muted small time">{clock(now)} / {clock(duration)}</span>
+      <Fullscreen target={stage} />
     </div>
     <div class="row small">
+      {#if net.host}
+        <button class="small" onclick={() => seek(0)}>⏮ From the start</button>
+      {:else}
+        <span class="muted">Everyone watches together: the host starts and stops it.</span>
+      {/if}
       <label class="row">Volume <input type="range" min="0" max="1.5" step="0.05" bind:value={level} onchange={setVolume} /></label>
       <label class="row"><input type="checkbox" bind:checked={subtitles} /> Subtitles</label>
       <a class="button small" href="/api/export" download>Download the video</a>
@@ -155,12 +196,23 @@
   </section>
 
   <aside class="stack">
+    {#if averages.length}
+      <div class="panel stack">
+        <h2>Scores</h2>
+        {#each averages as a (a.player)}
+          <div class="row spread">
+            <span><b>{playerName(a.player)}</b> <span class="muted small">· average of {a.lines} {a.lines === 1 ? 'line' : 'lines'}</span></span>
+            <Score score={a.score} />
+          </div>
+        {/each}
+      </div>
+    {/if}
     <div class="panel stack">
       <h2>Who said what</h2>
       {#each sorted as line (line.id)}
         {@const ch = character(line.character)}
         {@const take = game.takes[line.id]}
-        <div class="row spread">
+        <div class="row spread said">
           <span class="row line-row">
             {#if ch}<CharacterAvatar character={ch} clipId={clip.id} size={1.5} />{/if}
             <span class="small">
@@ -168,10 +220,7 @@
               <span class="muted">{line.text}</span>
             </span>
           </span>
-          {#if take?.score != null}
-            {@const label = scoreLabel(take.score)}
-            <span class="badge {label.tone}" title="Timing match with the original: {take.score}%">{label.text}</span>
-          {/if}
+          {#if take?.score != null}<Score score={take.score} size={2.1} />{/if}
         </div>
       {/each}
     </div>
@@ -200,35 +249,12 @@
       grid-template-columns: 1fr;
     }
   }
-  .seek {
-    flex: 1;
-    min-width: 8rem;
+  .state {
+    width: 6.5rem;
+    text-align: center;
   }
-  .subs {
-    position: absolute;
-    left: 0;
-    right: 0;
-    bottom: 0.8rem;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 0.3rem;
-    pointer-events: none;
-  }
-  .sub {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    background: rgb(10 8 14 / 0.82);
-    color: #fff;
-    padding: 0.35rem 0.8rem 0.35rem 0.4rem;
-    border-radius: 999px;
-    font-size: 1.05rem;
-    max-width: 90%;
-  }
-  .sub b {
-    color: var(--color);
-    margin-right: 0.3em;
+  .said {
+    flex-wrap: nowrap;
   }
   .line-row {
     flex-wrap: nowrap;

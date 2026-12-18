@@ -246,3 +246,54 @@ input[type='range'] {
 .modal {
   width: min(32rem, 100%);
 }
+
+/* Under a video: play, where it is, the time and full screen, in one strip
+   whose parts keep their size. */
+.transport {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+.transport > * {
+  flex: none;
+}
+.transport .play {
+  width: 5.8rem;
+}
+.time {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.transport .time {
+  width: 9.5em;
+  text-align: right;
+}
+
+/* Subtitles and cues sit over the bottom of the video. */
+.video .captions {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  pointer-events: none;
+}
+.video .cue {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+.video:fullscreen {
+  aspect-ratio: auto;
+  border-radius: 0;
+  max-height: none;
+}
+.video:fullscreen .captions {
+  padding: 2.5rem 8%;
+  font-size: 1.4rem;
+}

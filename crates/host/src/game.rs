@@ -18,6 +18,9 @@ use crate::media;
 use crate::protocol::*;
 use crate::score::{self, Audio};
 
+/// How long everyone counts down before watching starts.
+const START_COUNTDOWN_MS: f64 = 3000.0;
+
 pub struct Paths {
     pub clips: PathBuf,
     pub session: PathBuf,
@@ -284,7 +287,15 @@ impl Game {
             Playback { playing, position } => {
                 host_only("control playback")?;
                 self.update(|g| {
-                    g.state.playback = crate::protocol::Playback { playing, position: position.max(0.0), at: now_ms() };
+                    // Everyone starts together: after a countdown when the
+                    // clip starts, or a moment's notice on a jump while playing.
+                    let notice = match (g.state.playback.playing, playing) {
+                        (false, true) => START_COUNTDOWN_MS,
+                        (true, true) => 400.0,
+                        _ => 0.0,
+                    };
+                    g.state.playback =
+                        crate::protocol::Playback { playing, position: position.max(0.0), at: now_ms() + notice };
                 });
                 Ok(())
             }

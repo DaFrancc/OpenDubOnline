@@ -193,6 +193,14 @@ try {
       const text = (await take.locator('.text').innerText()).trim()
       const index = truth.lines.findIndex((l) => l.text === text)
       await take.getByRole('button', { name: /Record|Try again/ }).click()
+      if (i === 0 && page === friendPage && perform) {
+        // The friend chose a 5 second lead-in: the clip starts that far back.
+        await page.waitForTimeout(700)
+        const at = await page.locator('.record video').evaluate((v) => v.currentTime)
+        const want = Math.max(0, truth.lines[index].start - 5)
+        console.log(`  lead-in: playing at ${at.toFixed(2)}s, line at ${truth.lines[index].start.toFixed(2)}s`)
+        check(Math.abs(at - (want + 0.4)) < 0.6, `the player's own lead-in is used (from ${want.toFixed(2)}s)`)
+      }
       if (i === 0 && page === friendPage && !perform) {
         // The countdown dial, part way through a second.
         await page.locator('.dial').waitFor({ timeout: 15000 })
@@ -212,7 +220,7 @@ try {
         }, `/__performer/${index}.wav`)
       }
       await page.locator('.rec').waitFor({ state: 'detached', timeout: 30000 })
-      await take.locator('.badge', { hasText: /Spot on|Great timing|Close|Off the beat/ }).waitFor({ timeout: 15000 }).catch(() => {})
+      await take.locator('.score').waitFor({ timeout: 15000 }).catch(() => {})
     }
     return count
   }
@@ -251,21 +259,49 @@ try {
   check(worst <= 30, `takes line up with the clip (worst ${worst} ms off)`)
 
   // Round 2: retake every line in another voice, as real players would.
+  await friendPage.getByLabel('Lead-in').selectOption('5')
+  await friendPage.getByLabel('Run-out').selectOption('2')
   await Promise.all([recordAll(hostPage, { guide: false, perform: true }), recordAll(friendPage, { guide: false, perform: true })])
+  check(await friendPage.locator('.take .score').count() > 0, 'takes show a score out of 100')
   await shot(hostPage, '5-recording-host')
   check(true, 'players retake their lines')
 
   // Watching.
   await hostPage.getByRole('button', { name: 'Finish and watch' }).click()
-  await hostPage.getByRole('button', { name: 'Play', exact: true }).waitFor({ timeout: 60000 })
-  await friendPage.getByText('the host controls playback').waitFor()
+  const playButton = hostPage.getByRole('button', { name: '▶ Play', exact: true })
+  await playButton.waitFor({ timeout: 60000 })
+  await friendPage.locator('.watch .state').waitFor()
   await hostPage.getByText('Loading the dub…').waitFor({ state: 'detached' })
   await friendPage.getByText('Loading the dub…').waitFor({ state: 'detached' })
-  await hostPage.getByRole('button', { name: 'Play', exact: true }).click()
-  await hostPage.waitForTimeout(6000)
+  const seekWidths = (p) => p.locator('.scrub').evaluate((e) => e.getBoundingClientRect().width)
+  const widths = await Promise.all([hostPage, friendPage].map(seekWidths))
+  await playButton.click()
+  // Everyone counts down, then starts together.
+  await friendPage.locator('.cue .dial').waitFor({ timeout: 3000 })
+  await friendPage.waitForTimeout(300)
+  await shot(friendPage, '6-countdown-friend')
+  const before = await friendPage.locator('.watch video').evaluate((v) => v.currentTime)
+  check(before < 0.05, `nothing plays during the countdown (friend at ${before.toFixed(2)}s)`)
+  await friendPage.locator('.cue').waitFor({ state: 'detached', timeout: 5000 })
+  const steps = []
+  let last = await friendPage.locator('.watch video').evaluate((v) => v.currentTime)
+  for (let i = 0; i < 20; i++) {
+    const t0 = Date.now()
+    await hostPage.waitForTimeout(300)
+    widths.push(...(await Promise.all([hostPage, friendPage].map(seekWidths))))
+    const t = await friendPage.locator('.watch video').evaluate((v) => v.currentTime)
+    steps.push(t - last - (Date.now() - t0) / 1000)
+    last = t
+  }
+  const worstStep = Math.max(...steps.map(Math.abs))
+  check(worstStep < 0.12, `the friend's video plays smoothly, no jumps (worst ${Math.round(worstStep * 1000)} ms off a steady pace)`)
+  const hostW = widths.filter((_, i) => i % 2 === 0), friendW = widths.filter((_, i) => i % 2 === 1)
+  const spread = (w) => Math.max(...w) - Math.min(...w)
+  check(spread(hostW) < 0.5 && spread(friendW) < 0.5, `the seek bar keeps its size while playing (${spread(hostW)}, ${spread(friendW)} px)`)
+  check(await hostPage.locator('.watch .score').count() > 0, 'the watch page shows scores')
   const times = await Promise.all([hostPage, friendPage].map((p) => p.locator('.watch video').evaluate((v) => v.currentTime)))
   console.log(`  six seconds in: host at ${times[0].toFixed(3)}s, friend at ${times[1].toFixed(3)}s`)
-  check(Math.abs(times[0] - times[1]) < 0.15 && times[0] > 4, 'host and friend watch in step')
+  check(Math.abs(times[0] - times[1]) < 0.15 && times[0] > 3, 'host and friend watch in step')
   await shot(friendPage, '6-watching-friend')
   await hostPage.waitForTimeout(13000)
 

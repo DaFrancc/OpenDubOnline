@@ -12,6 +12,8 @@
   import CharacterAvatar from './CharacterAvatar.svelte'
   import Timeline from './Timeline.svelte'
   import PictureCrop from './PictureCrop.svelte'
+  import Caption from './Caption.svelte'
+  import Fullscreen from './Fullscreen.svelte'
 
   let { clipId, close }: { clipId: string; close: () => void } = $props()
 
@@ -19,6 +21,9 @@
   let manifest = $state<Manifest | null>(null)
   let saved = $state('')
   let video = $state<HTMLVideoElement>()
+  let stage = $state<HTMLDivElement>()
+  let muted = $state(false)
+  let level = $state(1)
   let timeline = $state<ReturnType<typeof Timeline>>()
   let now = $state(0)
   let playing = $state(false)
@@ -76,6 +81,8 @@
 
   const dirty = $derived(manifest !== null && JSON.stringify(manifest) !== saved)
   const duration = $derived(manifest?.duration || summary?.duration || 1)
+  /** Lines being said at the playhead, shown over the video. */
+  const speakingNow = $derived(manifest?.lines.filter((l) => now >= l.start && now <= l.end) ?? [])
   const sorted = $derived([...(manifest?.lines ?? [])].sort((a, b) => a.start - b.start))
   const selectedLine = $derived(manifest?.lines.find((l) => l.id === selected) ?? null)
   const working = $derived(summary?.status.state === 'working')
@@ -801,18 +808,35 @@
 
     <div class="editor" class:big>
       <section class="stack">
-        <div class="video">
-          <!-- svelte-ignore a11y_media_has_caption -->
+        <div class="video" bind:this={stage}>
+          <!-- svelte-ignore a11y_media_has_caption, a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
           <video
             bind:this={video}
+            bind:muted
+            bind:volume={level}
             src={clipFile(clipId, 'video.mp4')}
-            controls
             preload="auto"
             ontimeupdate={timeUpdate}
             onseeked={timeUpdate}
             onplay={() => (playing = true)}
             onpause={() => (playing = false)}
+            onclick={togglePlay}
           ></video>
+          {#if speakingNow.length}
+            <div class="captions">
+              {#each speakingNow as line (line.id)}
+                <Caption character={manifest.characters.find((c) => c.id === line.character)} text={line.text} {clipId} />
+              {/each}
+            </div>
+          {/if}
+        </div>
+        <div class="transport">
+          <button class="primary play" onclick={togglePlay} title="Play or pause (Space)">{playing ? '❚❚ Pause' : '▶ Play'}</button>
+          <span class="muted small">Click the picture to play or pause</span>
+          <span class="grow"></span>
+          <button class="icon" onclick={() => (muted = !muted)} title={muted ? 'Turn the sound on' : 'Mute'} aria-label="Mute">{muted ? '🔇' : '🔊'}</button>
+          <input class="level" type="range" min="0" max="1" step="0.05" bind:value={level} aria-label="Volume" />
+          <Fullscreen target={stage} />
         </div>
 
         {#if !big}{@render editArea()}{/if}
@@ -825,7 +849,7 @@
               <span class="muted small">To join clips, use "Join clips" in your clip list.</span>
             </div>
             <div class="stack">
-              <span class="small"><b>Scene cuts</b> <span class="muted">· recording starts from the cut before a line, which feels natural</span></span>
+              <span class="small"><b>Scene cuts</b> <span class="muted">· where the picture changes shot, shown on the timeline</span></span>
               {#if manifest.cuts.length === 0}
                 <p class="muted small">None yet. Press C where the picture cuts to a new shot.</p>
               {/if}
@@ -1171,6 +1195,13 @@
   .grow {
     flex: 1;
     min-width: 0.5rem;
+  }
+  .transport .level {
+    width: 5rem;
+  }
+  .transport .icon {
+    width: 2.4rem;
+    padding-inline: 0;
   }
   .notice {
     margin: 0;

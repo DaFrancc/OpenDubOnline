@@ -134,8 +134,9 @@ guide or scoring. Takes go over silence.
    delay from beep to voice is the time from sound out to microphone in, plus how the
    player times things; takes are moved back by it. Saved in the browser.
 4. **Record.** Each player plays their lines' scenes on their own machine and records
-   over them, with a countdown into each line. A line's run-up starts at the cut that
-   opens its shot when that is close, else 2.5 seconds before. While recording, the
+   over them, with a countdown into each line. Playing starts a lead-in before the
+   line (3 s unless the player picks another) and runs on after it (1 s unless
+   picked); both are kept in the player's browser. While recording, the
    player hears the background and the other characters' original voices; their own
    is taken out (or, without separation, turned down), unless they ask to hear it.
    Takes go to the host program as WAV with the clip time of their first sample.
@@ -145,7 +146,9 @@ guide or scoring. Takes go over silence.
    being early or late), and levels the take to the original's loudness.
 6. **Watch.** The host program mixes: the background, the original voices except under
    recorded lines, and each take, kept from 0.35 s before its line to 0.8 s after with
-   short fades. Everyone watches together; the host plays, pauses and seeks.
+   short fades. Everyone watches together; the host plays, pauses and seeks. Starting
+   from a pause sets the shared start time 3 s ahead, so every browser counts down
+   and schedules its sound for that moment; a jump while playing gives 0.4 s notice.
 7. **Export.** The dub as a video with the lines as a subtitle track.
 
 Players never hear each other while recording. Over the internet that delay would

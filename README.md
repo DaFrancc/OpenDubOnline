@@ -32,10 +32,12 @@ Windows and macOS are all untried.
 - Players join with a name, do a ten-second sound check so their voice lines up, and
   pick characters; the host can drag players onto characters.
 - Record lines against the clip with a film-leader countdown and a little timeline of
-  the line's run-up, the line and what follows; choose to hear everything, all but
-  your character, or nothing while recording. Hear takes back, retake, and see how
-  well each matches the original.
-- Watch the result together, in step, with subtitles, and download it as a video.
+  the line's lead-in, the line and its run-out (each player sets how long those are);
+  choose to hear everything, all but your character, or nothing while recording. Hear
+  takes back, retake, and get a score out of 100 for each.
+- Watch the result together: everyone counts down 3, 2, 1 and starts at the same
+  moment, the host plays, pauses and seeks for everyone, and each player's average
+  score is shown. Subtitles, full screen, and download it as a video.
 - Export clips to share as `.odub` files, and open shared ones (drop them on the clip
   list, like videos).
 

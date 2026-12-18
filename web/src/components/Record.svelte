@@ -3,12 +3,15 @@
   import { net, clipFile, playerName } from '../lib/net.svelte'
   import { Recorder, encodeWav, toBuffer, loadBuffer, savedLatency, guessedLatency, unlockAudio } from '../lib/audio'
   import { playSegment, type Segment, type Track } from '../lib/player'
-  import { runUp, runOut, window as lineWindow, loadClipAudio, clipTracks, type ClipAudio } from '../lib/clip'
-  import { clock, scoreLabel } from '../lib/format'
+  import { runUp, runOut, timing, saveTiming, window as lineWindow, loadClipAudio, clipTracks, type ClipAudio } from '../lib/clip.svelte'
+  import { clock } from '../lib/format'
   import type { Line } from '../protocol/Line'
   import type { Comparison } from '../protocol/Comparison'
   import CharacterAvatar from './CharacterAvatar.svelte'
   import Envelope from './Envelope.svelte'
+  import Score from './Score.svelte'
+  import Countdown from './Countdown.svelte'
+  import Caption from './Caption.svelte'
 
   let { calibrate }: { calibrate: () => void } = $props()
 
@@ -207,21 +210,19 @@
                 {#if cue === 'now'}
                   <span class="now">Now</span>
                 {:else}
-                  <div class="dial" style:--sweep="{cue.left * 360}deg"><span>{cue.n}</span></div>
+                  <Countdown n={cue.n} left={cue.left} />
                 {/if}
               </div>
             {/if}
           {/if}
-          <div class="line" style:--color={ch?.color}>
-            <b>{ch?.name}:</b>
-            {active.text}
+          <Caption character={ch} text={active.text} clipId={clip.id}>
             {#if manifest}
               {@const from = runUp(manifest, active)}
               {@const to = runOut(manifest, active)}
               {@const at = (t: number) => `${Math.min(100, Math.max(0, ((t - from) / (to - from)) * 100))}%`}
               <div class="lane" title="The line's run-up, the line itself (coloured) and what follows it">
-                {#each [3, 2, 1] as s (s)}
-                  {#if active.start - s > from}<span class="sec" style:left={at(active.start - s)}>{s}</span>{/if}
+                {#each Array.from({ length: Math.min(10, Math.floor(active.start - from)) }, (_, i) => i + 1) as s (s)}
+                  <span class="sec" style:left={at(active.start - s)}>{s}</span>
                 {/each}
                 <div class="speak" style:left={at(active.start)} style:width="calc({at(active.end)} - {at(active.start)})">
                   <div style:width="{progress * 100}%"></div>
@@ -229,16 +230,30 @@
                 <div class="head" style:left={at(now)}></div>
               </div>
             {/if}
-          </div>
+          </Caption>
         </div>
       {/if}
     </div>
     <div class="row spread">
       <div class="row">
         <button onclick={stop} disabled={!busy || busy.kind === 'upload'}>Stop</button>
-        <span class="muted small">{clock(now)}</span>
+        <span class="muted small time">{clock(now)}</span>
       </div>
       <div class="row small">
+        <span class="row timing" title="How much of the clip plays before and after each of your lines">
+          <label class="row"
+            >Lead-in
+            <select bind:value={timing.lead} onchange={saveTiming} disabled={!!busy}>
+              {#each [1, 2, 3, 4, 5, 7, 10] as s (s)}<option value={s}>{s} s</option>{/each}
+            </select></label
+          >
+          <label class="row"
+            >Run-out
+            <select bind:value={timing.tail} onchange={saveTiming} disabled={!!busy}>
+              {#each [0, 0.5, 1, 2, 3, 5] as s (s)}<option value={s}>{s ? `${s} s` : 'none'}</option>{/each}
+            </select></label
+          >
+        </span>
         {#if manifest?.has_audio}
           <fieldset class="row hear">
             <legend>While recording, hear:</legend>
@@ -274,7 +289,7 @@
         <p class="muted">You have no lines in this clip. Watch the others' progress, or ask the host for a character.</p>
       {:else if recordedMine === 0}
         <div class="howto small">
-          <b>How it works:</b> press <b>● Record</b>. The clip plays from just before your line and counts down 3, 2, 1.
+          <b>How it works:</b> press <b>● Record</b>. The clip plays from a few seconds before your line (set how long with <b>Lead-in</b>) and counts down 3, 2, 1.
           Say the line when you see <b>Now</b>, while the words are on screen. Try again as often as you like: only your last take is used.
         </div>
       {/if}
@@ -288,8 +303,7 @@
               <span class="muted small">{clock(line.start)}</span>
             </span>
             {#if take?.score != null}
-              {@const label = scoreLabel(take.score)}
-              <span class="badge {label.tone}" title="Timing match with the original: {take.score}%">{label.text}</span>
+              <Score score={take.score} />
             {:else if take}
               <span class="badge good">✓ Recorded</span>
             {:else}
@@ -401,17 +415,6 @@
     color: #fff;
     text-shadow: 0 2px 12px rgb(0 0 0 / 0.7);
   }
-  .line {
-    background: rgb(10 8 14 / 0.8);
-    border-left: 4px solid var(--color, var(--accent));
-    padding: 0.6rem 0.8rem;
-    border-radius: 6px;
-    font-size: 1.15rem;
-    color: #fff;
-  }
-  .line b {
-    color: var(--color, var(--accent));
-  }
   /* The line's own little timeline: run-up, the line, what follows. */
   .lane {
     position: relative;
@@ -459,30 +462,14 @@
     background: #fff;
     box-shadow: 0 0 6px rgb(0 0 0 / 0.6);
   }
-  /* A film-leader countdown: the shaded wedge sweeps away over each second. */
-  .dial {
-    width: 9rem;
-    height: 9rem;
-    border-radius: 50%;
-    display: grid;
-    place-items: center;
-    border: 4px solid rgb(255 255 255 / 0.85);
-    background:
-      linear-gradient(rgb(255 255 255 / 0.5), rgb(255 255 255 / 0.5)) center / 2px 100% no-repeat,
-      linear-gradient(rgb(255 255 255 / 0.5), rgb(255 255 255 / 0.5)) center / 100% 2px no-repeat,
-      conic-gradient(rgb(255 255 255 / 0.35) var(--sweep), rgb(10 8 14 / 0.35) 0);
-    box-shadow: 0 2px 16px rgb(0 0 0 / 0.5);
-  }
-  .dial span {
-    font-size: 4.5rem;
-    line-height: 1;
-    text-shadow: 0 2px 10px rgb(0 0 0 / 0.8);
-  }
   .now {
     padding: 0.1em 0.5em;
     border-radius: 12px;
     background: var(--bad);
     font-size: 3.5rem;
+  }
+  .timing {
+    gap: 0.6rem;
   }
   .hear {
     border: none;

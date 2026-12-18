@@ -76,7 +76,10 @@ export function playSegment(tracks: Track[], from: number, to: number, video?: H
       }
     }
     master.disconnect()
-    video?.pause()
+    if (video) {
+      video.pause()
+      video.playbackRate = 1
+    }
     finish()
   }
   const tick = () => {
@@ -88,7 +91,15 @@ export function playSegment(tracks: Track[], from: number, to: number, video?: H
     }
     if (video && t >= from) {
       if (video.paused) video.play().catch(() => {})
-      if (Math.abs(video.currentTime - t) > 0.12) video.currentTime = t
+      // The picture follows the sound. It is muted, so a small difference is
+      // made up by running it a little fast or slow, which can't be seen; it
+      // only jumps when it is far off.
+      const drift = video.currentTime - t
+      const size = Math.abs(drift)
+      if (size > 0.5) video.currentTime = t
+      const rate = size > 0.1 ? 0.12 : size > 0.03 ? 0.04 : 0
+      const want = 1 - Math.sign(drift) * rate
+      if (video.playbackRate !== want) video.playbackRate = want
     }
     frame = requestAnimationFrame(tick)
   }

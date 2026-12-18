@@ -7,16 +7,26 @@ import { loadBuffer } from './audio'
 import { clipFile } from './net.svelte'
 import type { Track } from './player'
 
-/** Where a line's run-up starts: the cut that opens its shot when that is
- *  close enough, else a couple of seconds before the line. */
-export function runUp(manifest: Manifest, line: Line): number {
-  const cut = manifest.cuts.filter((c) => c <= line.start - 0.6 && c >= line.start - 5).sort((a, b) => b - a)[0]
-  return cut ?? Math.max(0, line.start - 2.5)
+/** How long the clip plays before and after a line, as each player likes it
+ *  (kept on this device). */
+export const timing = $state({
+  lead: Number(localStorage.getItem('opendub.lead') ?? 3),
+  tail: Number(localStorage.getItem('opendub.tail') ?? 1),
+})
+
+export function saveTiming() {
+  localStorage.setItem('opendub.lead', String(timing.lead))
+  localStorage.setItem('opendub.tail', String(timing.tail))
 }
 
-/** Where playing a line stops. */
+/** Where playing a line starts: the player's lead-in before it. */
+export function runUp(_manifest: Manifest, line: Line): number {
+  return Math.max(0, line.start - timing.lead)
+}
+
+/** Where playing a line stops: the player's run-out after it. */
 export function runOut(manifest: Manifest, line: Line): number {
-  return Math.min(manifest.duration, line.end + 1.0)
+  return Math.min(manifest.duration, line.end + timing.tail)
 }
 
 /** The window where a take replaces the original voice. */
