@@ -11,12 +11,15 @@
     lines,
     characters,
     onseek,
+    live = false,
   }: {
     duration: number
     now: number
     lines: Line[]
     characters: Character[]
     onseek?: (t: number) => void
+    /** Seek all the way through a drag, not only where it ends. */
+    live?: boolean
   } = $props()
 
   let bar = $state<HTMLDivElement>()
@@ -33,9 +36,12 @@
     if (!onseek || e.button !== 0) return
     bar!.setPointerCapture(e.pointerId)
     dragging = timeAt(e)
+    if (live) onseek(dragging)
   }
   function move(e: PointerEvent) {
-    if (dragging !== null) dragging = timeAt(e)
+    if (dragging === null) return
+    dragging = timeAt(e)
+    if (live) onseek?.(dragging)
   }
   function up() {
     if (dragging === null) return

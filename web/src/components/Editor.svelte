@@ -14,6 +14,7 @@
   import PictureCrop from './PictureCrop.svelte'
   import Caption from './Caption.svelte'
   import Fullscreen from './Fullscreen.svelte'
+  import Scrub from './Scrub.svelte'
 
   let { clipId, close }: { clipId: string; close: () => void } = $props()
 
@@ -832,8 +833,7 @@
         </div>
         <div class="transport">
           <button class="primary play" onclick={togglePlay} title="Play or pause (Space)">{playing ? '❚❚ Pause' : '▶ Play'}</button>
-          <span class="muted small">Click the picture to play or pause</span>
-          <span class="grow"></span>
+          <Scrub {duration} {now} lines={manifest.lines} characters={manifest.characters} onseek={seek} live />
           <button class="icon" onclick={() => (muted = !muted)} title={muted ? 'Turn the sound on' : 'Mute'} aria-label="Mute">{muted ? '🔇' : '🔊'}</button>
           <input class="level" type="range" min="0" max="1" step="0.05" bind:value={level} aria-label="Volume" />
           <Fullscreen target={stage} />
@@ -1129,8 +1129,8 @@
           {:else}
             <span class="muted small hint">
               {big
-                ? "Drag a line's bar to move it, its ends to trim it, or up and down to give it to another character."
-                : "Drag a line's bar to move it, or its ends to trim it."}
+                ? "Drag a line's bar to move it, its ends to trim it, or up and down to give it to another character. Drag anywhere else to scrub."
+                : "Drag a line's bar to move it, or its ends to trim it. Drag anywhere else to scrub."}
             </span>
           {/if}
           <div class="row zoom">

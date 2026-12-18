@@ -157,6 +157,24 @@ try {
   await page.mouse.up()
   const startAfter = await startOf(lines.first())
   check(startAfter > startBefore, `dragging a line moves it (${startBefore} → ${startAfter} s)`)
+
+  // Scrubbing: drag along the timeline's ruler, and along the bar under the
+  // video; the picture follows the whole way, not only where the drag ends.
+  const currentTime = () => page.locator('.editor video').evaluate((v) => v.currentTime)
+  for (const [where, selector, y] of [['timeline', '.scroller', 8], ['bar under the video', '.transport .scrub', 12]]) {
+    const area = await page.locator(selector).boundingBox()
+    const seen = []
+    await page.mouse.move(area.x + area.width * 0.1, area.y + y)
+    await page.mouse.down()
+    for (let i = 1; i <= 4; i++) {
+      await page.mouse.move(area.x + area.width * (0.1 + 0.15 * i), area.y + y, { steps: 3 })
+      await page.waitForTimeout(80)
+      seen.push(await currentTime())
+    }
+    await page.mouse.up()
+    const rising = seen.every((t, i) => i === 0 || t > seen[i - 1])
+    check(rising, `dragging the ${where} moves the playhead along (${seen.map((t) => t.toFixed(1)).join(', ')} s)`)
+  }
   await page.keyboard.press('Control+z')
 
   // A character's picture, cropped from the frame.

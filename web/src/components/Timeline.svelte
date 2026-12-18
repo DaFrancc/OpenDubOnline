@@ -156,9 +156,33 @@
     drag = null
   }
 
-  function click(e: MouseEvent) {
+  // Scrubbing: press anywhere off a line and drag to move the playhead. Near
+  // the edges the view scrolls along.
+  let scrubbing = $state(false)
+  function timeAt(clientX: number) {
     const r = scroller!.getBoundingClientRect()
-    seek((e.clientX - r.left + scrollLeft) / pps)
+    return Math.min(duration, Math.max(0, (clientX - r.left + scroller!.scrollLeft) / pps))
+  }
+  function scrubStart(e: PointerEvent) {
+    if (e.button !== 0) return
+    const r = scroller!.getBoundingClientRect()
+    // Leave the scroll bar to the browser.
+    if (e.clientY - r.top > scroller!.clientHeight) return
+    e.preventDefault()
+    scrubbing = true
+    scroller!.setPointerCapture(e.pointerId)
+    seek(timeAt(e.clientX))
+  }
+  function scrubMove(e: PointerEvent) {
+    if (!scrubbing) return
+    const r = scroller!.getBoundingClientRect()
+    const edge = 30
+    if (e.clientX < r.left + edge) scroller!.scrollLeft -= Math.min(40, r.left + edge - e.clientX)
+    else if (e.clientX > r.right - edge) scroller!.scrollLeft += Math.min(40, e.clientX - (r.right - edge))
+    seek(timeAt(e.clientX))
+  }
+  function scrubEnd() {
+    scrubbing = false
   }
 
   // Second marks that suit the zoom.
@@ -173,7 +197,13 @@
 
 <div class="wrap">
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-  <div class="scroller" bind:this={scroller} onscroll={() => (scrollLeft = scroller!.scrollLeft)} onwheel={wheel} onclick={click}>
+  <div class="scroller" bind:this={scroller} onscroll={() => (scrollLeft = scroller!.scrollLeft)} onwheel={wheel}
+    class:scrubbing
+    onpointerdown={scrubStart}
+    onpointermove={scrubMove}
+    onpointerup={scrubEnd}
+    onpointercancel={scrubEnd}
+  >
     <div class="inner" bind:this={inner} style:width="{width}px" style:height="{height}px">
       {#if lanes}
         {#each manifest.characters as ch, i (ch.id)}
@@ -222,7 +252,7 @@
           <span class="label" style:left="{scrollLeft + 4}px" style:top="{HEADER + WAVE + i * LANE + 2}px" style:--color={ch.color}>{ch.name}</span>
         {/each}
       {/if}
-      <div class="playhead" style:left="{x(now)}px"></div>
+      <div class="playhead" style:left="{x(now)}px"><span></span></div>
     </div>
   </div>
 </div>
@@ -237,7 +267,12 @@
     background: var(--panel);
     border: 1px solid var(--line);
     border-radius: 8px;
-    cursor: pointer;
+    cursor: text;
+    touch-action: pan-y;
+    user-select: none;
+  }
+  .scroller.scrubbing {
+    cursor: ew-resize;
   }
   .inner {
     position: relative;
@@ -350,5 +385,15 @@
     background: #fff;
     pointer-events: none;
     z-index: 2;
+  }
+  /* A grip at the top of the playhead, as in other editors. */
+  .playhead span {
+    position: absolute;
+    top: 0;
+    left: -5px;
+    width: 12px;
+    height: 12px;
+    background: #fff;
+    clip-path: polygon(0 0, 100% 0, 100% 55%, 50% 100%, 0 55%);
   }
 </style>
