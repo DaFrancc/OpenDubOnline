@@ -1,9 +1,12 @@
 <script lang="ts">
+  /**
+   * The first page: a player types their name and joins the game.
+   */
   import { net } from '../lib/net.svelte'
   import { unlockAudio } from '../lib/audio'
 
   import { onMount } from 'svelte'
-  import Logo from './Logo.svelte'
+  import Logo from '../components/Logo.svelte'
 
   let name = $state(net.name)
   let input: HTMLInputElement

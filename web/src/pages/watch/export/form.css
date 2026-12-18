@@ -1,0 +1,42 @@
+/* The download panel's forms, shared by its sections. */
+.export .option {
+  display: flex;
+  gap: 0.6rem;
+  align-items: flex-start;
+  cursor: pointer;
+}
+.export .option input {
+  margin-top: 0.25rem;
+}
+.export .sub {
+  padding-left: 1.6rem;
+}
+.export fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  gap: 0.3rem 1rem;
+}
+.export legend {
+  padding: 0;
+  margin-bottom: 0.3rem;
+}
+.export .field input,
+.export .field textarea {
+  width: 100%;
+}
+.export .field textarea {
+  resize: vertical;
+}
+.export .slider input,
+.export .speed input {
+  flex: 1;
+  min-width: 6rem;
+}
+.export .label {
+  min-width: 5.5rem;
+}
+.export .error {
+  color: var(--bad, #ff6b6b);
+  margin: 0;
+}

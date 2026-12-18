@@ -15,7 +15,6 @@ mod separate;
 mod sound;
 mod speakers;
 mod transcribe;
-mod whisper_model;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -136,7 +135,7 @@ async fn main() -> Result<()> {
     let tls = axum_server::tls_rustls::RustlsConfig::from_pem_file(&cert.cert, &cert.key)
         .await
         .context("load the certificate")?;
-    let paths = game::Paths::new(&data)?;
+    let paths = layout::Paths::new(&data)?;
     layout::tidy(&data);
     let (files, saved) = sound::squeeze(&data);
     if files > 0 {

@@ -1,20 +1,27 @@
 <script lang="ts">
+  /**
+   * Recording: each player's own lines, in order. For a line, the clip plays
+   * from a little before it (the lead-in), a countdown shows when to speak,
+   * and the microphone records until a little after it. The take is sent to
+   * the host, which scores it against the original line; the player can play
+   * it back and try again. The host finishes recording for everyone.
+   */
   import { onDestroy } from 'svelte'
-  import { net, clipFile, playerName } from '../lib/net.svelte'
-  import { Recorder, OutputMeter, takeDelay, encodeWav, toBuffer, loadBuffer, savedLatency, unlockAudio } from '../lib/audio'
-  import { playSegment, type Segment, type Track } from '../lib/player'
-  import { runUp, runOut, timing, saveTiming, window as lineWindow, loadClipAudio, clipTracks, type ClipAudio } from '../lib/clip.svelte'
-  import { clock } from '../lib/format'
-  import type { Line } from '../protocol/Line'
-  import type { Comparison } from '../protocol/Comparison'
-  import CharacterAvatar from './CharacterAvatar.svelte'
+  import { net, clipFile, playerName } from '../../lib/net.svelte'
+  import { Recorder, OutputMeter, takeDelay, encodeWav, toBuffer, loadBuffer, savedLatency, unlockAudio } from '../../lib/audio'
+  import { playSegment, type Segment, type Track } from '../../lib/player'
+  import { runUp, runOut, timing, saveTiming, window as lineWindow, loadClipAudio, clipTracks, type ClipAudio } from '../../lib/clip.svelte'
+  import { clock } from '../../lib/format'
+  import type { Line } from '../../protocol/Line'
+  import type { Comparison } from '../../protocol/Comparison'
+  import CharacterAvatar from '../../components/CharacterAvatar.svelte'
   import Envelope from './Envelope.svelte'
-  import Score from './Score.svelte'
+  import Score from '../../components/Score.svelte'
   import Countdown from './Countdown.svelte'
-  import Caption from './Caption.svelte'
-  import Steps from './Steps.svelte'
+  import Caption from '../../components/Caption.svelte'
+  import Steps from '../../components/Steps.svelte'
   import { slide } from 'svelte/transition'
-  import { ms } from '../lib/motion'
+  import { ms } from '../../lib/motion'
 
   let { calibrate }: { calibrate: () => void } = $props()
 

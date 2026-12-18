@@ -1,5 +1,8 @@
 <script lang="ts">
-  import type { Comparison } from '../protocol/Comparison'
+  /**
+   * How loud a take is over time, drawn over the original line's loudness, so a player sees how their timing matched.
+   */
+  import type { Comparison } from '../../protocol/Comparison'
 
   let { comparison, color = 'var(--accent)' }: { comparison: Comparison; color?: string } = $props()
   let canvas: HTMLCanvasElement

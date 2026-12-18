@@ -1,13 +1,19 @@
 <script lang="ts">
+  /**
+   * The whole web app: shows the page for where the game is. Before joining,
+   * Join; then the lobby, recording or watching, following the host's phase
+   * (net.state.phase). The host can also open the clip editor or the sound
+   * delay check from the lobby. Also shows connection trouble and errors.
+   */
   import { onMount } from 'svelte'
   import { net, me } from './lib/net.svelte'
   import { audio, unlockAudio, savedLatency } from './lib/audio'
-  import Join from './components/Join.svelte'
-  import Lobby from './components/Lobby.svelte'
-  import Record from './components/Record.svelte'
-  import Watch from './components/Watch.svelte'
-  import Editor from './components/Editor.svelte'
-  import Calibrate from './components/Calibrate.svelte'
+  import Join from './pages/Join.svelte'
+  import Lobby from './pages/lobby/Lobby.svelte'
+  import Record from './pages/record/Record.svelte'
+  import Watch from './pages/watch/Watch.svelte'
+  import Editor from './pages/editor/Editor.svelte'
+  import Calibrate from './pages/Calibrate.svelte'
   import Logo from './components/Logo.svelte'
   import { fly, slide } from 'svelte/transition'
   import { ms, rise } from './lib/motion'

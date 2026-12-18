@@ -25,7 +25,51 @@
 
 use std::path::{Path, PathBuf};
 
+use anyhow::{Context, Result};
+
 use crate::protocol::{Line, Manifest};
+
+/// The data folder's main folders, and the paths of things in them.
+pub struct Paths {
+    pub clips: PathBuf,
+    pub models: PathBuf,
+    pub uploads: PathBuf,
+}
+
+impl Paths {
+    pub fn new(data: &Path) -> Result<Self> {
+        let paths = Self {
+            clips: data.join("clips"),
+            models: data.join("models"),
+            uploads: data.join("uploads"),
+        };
+        for dir in [&paths.clips, &paths.models, &paths.uploads] {
+            std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
+        }
+        // Uploads left over from a run that stopped part way.
+        for entry in std::fs::read_dir(&paths.uploads)?.flatten() {
+            let _ = std::fs::remove_file(entry.path());
+        }
+        Ok(paths)
+    }
+
+    pub fn clip(&self, id: &str) -> PathBuf {
+        self.clips.join(id)
+    }
+
+    /// A clip's saved dubs, a folder each.
+    pub fn dubs(&self, clip: &str) -> PathBuf {
+        self.clip(clip).join("dubs")
+    }
+
+    pub fn dub(&self, clip: &str, dub: &str) -> PathBuf {
+        self.dubs(clip).join(dub)
+    }
+
+    pub fn takes(&self, clip: &str, dub: &str) -> PathBuf {
+        self.dub(clip, dub).join("takes")
+    }
+}
 
 /// A name for a folder: lower case letters, digits and dashes.
 pub fn slug(text: &str, fallback: &str) -> String {

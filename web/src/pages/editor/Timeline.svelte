@@ -5,9 +5,9 @@
   // With `lanes`, each character has a row of its own, and dragging a line
   // up or down gives it to another character.
   import { onMount } from 'svelte'
-  import type { Manifest } from '../protocol/Manifest'
-  import type { Line } from '../protocol/Line'
-  import { clock } from '../lib/format'
+  import type { Manifest } from '../../protocol/Manifest'
+  import type { Line } from '../../protocol/Line'
+  import { clock } from '../../lib/format'
 
   let {
     manifest = $bindable(),

@@ -472,3 +472,22 @@ textarea:focus {
     scroll-behavior: auto !important;
   }
 }
+
+/* A key on the keyboard, in help text and shortcut hints. */
+kbd {
+  display: inline-block;
+  min-width: 1.6em;
+  padding: 0 0.35em;
+  border: 1px solid var(--line);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  background: var(--panel-2);
+  font: 600 0.8rem/1.5 inherit;
+  text-align: center;
+}
+
+/* Takes the free space in a row. */
+.grow {
+  flex: 1;
+  min-width: 0.5rem;
+}

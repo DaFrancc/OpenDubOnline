@@ -137,24 +137,25 @@ hears in a 16 kHz mono WAV, with each word's time.
 
 ## Layout of the repository
 
+`docs/architecture.md` explains how the parts fit together and where to make
+common changes. `docs/battle-mode.md` is the plan for a team battle mode (not built yet).
+
 | Path | What |
 |---|---|
 | `crates/host` | `opendub`, the host program (Rust) |
-| `crates/host/src/game.rs` | The game: players, phases, clips, takes, jobs |
+| `crates/host/src/game/` | The game: players, phases, clips, dubs and takes, mixing, the speech tools |
 | `crates/host/src/api.rs` | The WebSocket and HTTP routes |
-| `crates/host/src/media.rs` | ffmpeg: converting, mixing, export |
+| `crates/host/src/protocol.rs` | Everything the host and the site say to each other |
+| `crates/host/src/export/` | Videos with extras: subtitles, intro card and credits |
+| `crates/host/src/transcribe/` | Speech to text and word times (Whisper on candle) |
+| `crates/host/src/media.rs` | ffmpeg: converting, mixing, cutting, export |
 | `crates/host/src/separate.rs` | Voice separation (MDX-Net on ONNX Runtime) |
 | `crates/host/src/score.rs` | Scoring takes, levelling them, finding speech |
-| `crates/host/src/transcribe.rs` | Speech to text and word times (Whisper on candle) |
 | `crates/host/src/speakers.rs` | Who is talking: voiceprints and grouping lines by voice |
-| `crates/host/src/whisper_model.rs` | Whisper's network, from candle, keeping its attention |
-| `crates/host/src/library.rs` | Clips on disk and `.odub` packages |
-| `crates/host/src/layout.rs` | Where files are kept, and putting older layouts right |
-| `crates/host/src/sound.rs` | Reading and writing FLAC, and saving space at start |
-| `crates/host/src/export.rs` | Videos with extras: subtitles, intro card and credits |
+| `crates/host/src/layout.rs`, `library.rs`, `sound.rs` | Files on disk: where they go, clips and packages, FLAC |
 | `crates/host/assets/fonts` | Inter, for the extras (SIL Open Font License) |
 | `web/` | The site every player uses (TypeScript, Svelte, Vite) |
-| `web/src/lib/audio.ts` | Microphone, recording and calibration |
-| `web/src/lib/player.ts` | Playing a clip's sound in step with its video |
-| `web/src/components/Editor.svelte` | The clip editor; `Timeline.svelte` is its timeline |
+| `web/src/pages/` | A folder per page: lobby, record, watch (with the download panel), editor |
+| `web/src/components/` | Pieces several pages share |
+| `web/src/lib/` | The connection to the host, audio, playback |
 | `tools/` | The test clip maker and the end-to-end test |

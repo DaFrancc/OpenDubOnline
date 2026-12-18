@@ -1,4 +1,9 @@
 <script lang="ts">
+  /**
+   * Measures this device's sound delay: plays beeps through the speakers and
+   * hears them with the microphone. The delay is kept in this browser and used
+   * to line up takes with the clip.
+   */
   import { net } from '../lib/net.svelte'
   import { audio, unlockAudio, Recorder, OutputMeter, answerDelays, median, saveLatency, savedLatency } from '../lib/audio'
 

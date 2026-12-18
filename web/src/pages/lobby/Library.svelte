@@ -1,6 +1,10 @@
 <script lang="ts">
-  import { net, clipFile } from '../lib/net.svelte'
-  import { clock } from '../lib/format'
+  /**
+   * The host's clip library: import a video or an .odub package, pick a clip
+   * to play, open one in the editor, delete one, or join clips into one.
+   */
+  import { net, clipFile } from '../../lib/net.svelte'
+  import { clock } from '../../lib/format'
 
   let { edit }: { edit: (id: string) => void } = $props()
 

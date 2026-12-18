@@ -1,19 +1,25 @@
 <script lang="ts">
+  /**
+   * Watching the dub together: the clip with the mix of everyone's takes,
+   * started and stopped by the host at the same moment on every screen.
+   * Shows subtitles, each player's average score, every line with its take,
+   * and the panel to download the video.
+   */
   import { onDestroy } from 'svelte'
-  import { net, clipFile, playerName } from '../lib/net.svelte'
-  import { loadBuffer, outputLatency, unlockAudio } from '../lib/audio'
-  import { playSegment, volume, type Segment } from '../lib/player'
-  import { clock } from '../lib/format'
-  import CharacterAvatar from './CharacterAvatar.svelte'
-  import Score from './Score.svelte'
-  import Scrub from './Scrub.svelte'
-  import Caption from './Caption.svelte'
-  import Fullscreen from './Fullscreen.svelte'
-  import Steps from './Steps.svelte'
-  import ExportVideo from './ExportVideo.svelte'
+  import { net, clipFile, playerName } from '../../lib/net.svelte'
+  import { loadBuffer, outputLatency, unlockAudio } from '../../lib/audio'
+  import { playSegment, volume, type Segment } from '../../lib/player'
+  import { clock } from '../../lib/format'
+  import CharacterAvatar from '../../components/CharacterAvatar.svelte'
+  import Score from '../../components/Score.svelte'
+  import Scrub from '../../components/Scrub.svelte'
+  import Caption from '../../components/Caption.svelte'
+  import Fullscreen from '../../components/Fullscreen.svelte'
+  import Steps from '../../components/Steps.svelte'
+  import ExportVideo from './export/ExportVideo.svelte'
   import { fly } from 'svelte/transition'
   import { flip } from 'svelte/animate'
-  import { ms, rise } from '../lib/motion'
+  import { ms, rise } from '../../lib/motion'
 
   const game = $derived(net.state!)
   const clip = $derived(net.clip!)

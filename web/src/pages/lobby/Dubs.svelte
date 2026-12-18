@@ -1,9 +1,9 @@
 <script lang="ts">
-  import { net } from '../lib/net.svelte'
-  import type { DubSummary } from '../protocol/DubSummary'
+  import { net } from '../../lib/net.svelte'
+  import type { DubSummary } from '../../protocol/DubSummary'
   import { fly, slide } from 'svelte/transition'
   import { flip } from 'svelte/animate'
-  import { ms, rise } from '../lib/motion'
+  import { ms, rise } from '../../lib/motion'
 
   /** A clip's saved dubs: start a new one, continue one, redo some of its
    *  characters in a new one, watch, rename or delete. Only the host chooses;

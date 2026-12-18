@@ -1,4 +1,7 @@
 <script lang="ts">
+  /**
+   * A character's round picture, or a circle in its colour with its initials when it has none.
+   */
   import type { Character } from '../protocol/Character'
   import { clipFile } from '../lib/net.svelte'
   import { initials } from '../lib/format'

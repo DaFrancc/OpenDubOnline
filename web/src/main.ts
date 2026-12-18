@@ -1,3 +1,4 @@
+// Starts the web app: loads the font and the styles, and mounts App in the page.
 import { mount } from 'svelte'
 import '@fontsource-variable/inter'
 import './app.css'

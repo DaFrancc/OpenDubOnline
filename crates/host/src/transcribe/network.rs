@@ -1,7 +1,7 @@
 //! Whisper's network, copied from candle-transformers 0.11.1
 //! (models/whisper/model.rs, MIT or Apache-2.0, by the candle authors) with
 //! one change: the decoder can keep its cross-attention weights, which show
-//! when each word is spoken (see `transcribe::Transcriber::word_times`).
+//! when each word is spoken (see `super::Transcriber::word_times`).
 #![allow(dead_code)]
 
 use candle_core::{self as candle, D, Device, IndexOp, Result, Tensor};

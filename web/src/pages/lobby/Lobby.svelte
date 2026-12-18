@@ -1,12 +1,17 @@
 <script lang="ts">
-  import { net, clipFile, playerName } from '../lib/net.svelte'
+  /**
+   * The lobby: who is here, the clip chosen, who plays which character
+   * (players drag themselves onto roles; the host can move anyone), the clip's
+   * saved dubs, and for the host the clip library and the button to start.
+   */
+  import { net, clipFile, playerName } from '../../lib/net.svelte'
   import Library from './Library.svelte'
-  import CharacterAvatar from './CharacterAvatar.svelte'
+  import CharacterAvatar from '../../components/CharacterAvatar.svelte'
   import Dubs from './Dubs.svelte'
-  import Steps from './Steps.svelte'
+  import Steps from '../../components/Steps.svelte'
   import { fly, scale } from 'svelte/transition'
   import { flip } from 'svelte/animate'
-  import { ms, rise } from '../lib/motion'
+  import { ms, rise } from '../../lib/motion'
 
   let { edit, calibrate }: { edit: (id: string) => void; calibrate: () => void } = $props()
 

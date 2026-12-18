@@ -71,7 +71,7 @@ chosen. On four CPU cores, small transcribes a 76-second scene in about 80 secon
 turbo is about four times slower there, and pays off on a strong CPU or for other
 languages. The host keeps one model loaded.
 
-candle's Whisper does not expose the attention, so `whisper_model.rs` is a copy of
+candle's Whisper does not expose the attention, so `transcribe/network.rs` is a copy of
 candle's model with that one change.
 
 Whisper writes words but cannot tell voices apart, so who is talking is a second step
